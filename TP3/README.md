@@ -7,8 +7,8 @@ desde TP3/host/ y con la placa ya programada
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e
-python3 -m riscv_tui --board /dev/ttyUSB1 --allow-hardware-upload
+pip install -e .
+python3 -m riscv_tui --port /dev/ttyUSB1 --allow-hardware-upload
 ```
 
 ## interactuar con la TUI 
