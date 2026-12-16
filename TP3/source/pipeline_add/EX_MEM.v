@@ -22,9 +22,11 @@ module EX_MEM #(
     input  wire                  mem_write_in,
     input  wire [2:0]            mem_func_in,
     input  wire [31:0]           store_data_in,
+    input  wire [ADDR_WIDTH-1:0] target_in,
     output reg                   mem_write_out,
     output reg  [2:0]            mem_func_out,
     output reg  [31:0]           store_data_out,
+    output reg  [ADDR_WIDTH-1:0] target_out,
     output reg                   reg_write_out,
     output reg                   mem_to_reg_out
 );
@@ -40,6 +42,7 @@ module EX_MEM #(
             mem_write_out  <= 1'b0;
             mem_func_out   <= 3'b0;
             store_data_out <= 32'b0;
+            target_out     <= {ADDR_WIDTH{1'b0}};
         end else if (clk_en) begin
             valid_out      <= valid_in;
             zero_out       <= zero_in;
@@ -51,6 +54,7 @@ module EX_MEM #(
             mem_write_out  <= mem_write_in;
             mem_func_out   <= mem_func_in;
             store_data_out <= store_data_in;
+            target_out     <= target_in;
         end
     end
 endmodule

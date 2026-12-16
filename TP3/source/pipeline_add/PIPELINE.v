@@ -46,7 +46,7 @@ module PIPELINE #(
 
     // --- Cables Internos de Interconexión ---
     wire [ADDR_WIDTH-1:0]  pc_curr, pc_next;
-    wire [ADDR_WIDTH-1:0]  target_ex;
+    wire [ADDR_WIDTH-1:0]  target_ex, target_mem;
     wire                  redirect_ex, misaligned_ex;
     wire                  beq_id, bne_id, jal_id, jalr_id;
     wire                  beq_ex, bne_ex, jal_ex, jalr_ex;
@@ -254,6 +254,7 @@ module PIPELINE #(
         .mem_write_in(mem_write_ex), .mem_write_out(mem_write_mem),
         .mem_func_in(mem_func_ex), .mem_func_out(mem_func_mem),
         .store_data_in(operand2_ex[31:0]), .store_data_out(store_data_mem),
+        .target_in(target_ex), .target_out(target_mem),
         .mem_to_reg_in(mem_to_reg_ex), .mem_to_reg_out(mem_to_reg_mem)
     );
 
@@ -305,7 +306,7 @@ module PIPELINE #(
         5'b0, misaligned_ex, redirect_ex, stall_id,                   // 4
         2'b0, wb_id_b, wb_id_a, forward_b, forward_a,                 // 5
         uses_rs2_ex, uses_rs1_ex, alu_src_ex, alu_func_ex, alu_op_ex, // 6
-        zero_ex, jalr_ex, jal_ex, bne_ex, beq_ex, mem_write_ex, mem_to_reg_ex, reg_write_ex,
+        zero_mem, jalr_ex, jal_ex, bne_ex, beq_ex, mem_write_ex, mem_to_reg_ex, reg_write_ex,
         5'b0, mem_func_ex,                                           // 8
         2'b0, mem_func_mem, mem_write_mem, mem_to_reg_mem, reg_write_mem,
         5'b0, writes_wb, mem_to_reg_wb, reg_write_wb,                 // 10
@@ -314,7 +315,7 @@ module PIPELINE #(
         2'b0, alu_src_id, alu_func_id, alu_op_id,                     // 14
         upper_id, jalr_id, jal_id, bne_id, beq_id, mem_write_id, mem_to_reg_id, reg_write_id,
         cycles, stalls, flushes, forwards,                            // 16..31
-        target_ex, operand1_ex, operand2_ex, load_data_mem, write_data_wb, // 32..71
+        target_mem, operand1_ex, operand2_ex, load_data_mem, write_data_wb, // 32..71
         store_data_mem, instr_if                                     // 72..79
     };
 endmodule

@@ -113,6 +113,7 @@ module DEBUG_UNIT #(
     reg [7:0] query;
     reg [7:0] sampled_status;
     reg [7:0] byte_to_send;
+    reg [615:0] telemetry_snapshot;
     reg       run_mode;
 
     // CMD_HALT is a resumable pause. Program HALT inhibits execution as soon
@@ -146,7 +147,11 @@ module DEBUG_UNIT #(
             else if (dump_idx == last_idx)
                 byte_to_send = 8'hFF;
             else if (dump_idx < 80)
-                byte_to_send = i_telemetry[(79 - dump_idx[6:0])*8 +: 8];
+                // Registered snapshot: the telemetry bus is a long combinational
+                // chain (forwarded operands + branch target adder) that would
+                // otherwise sit on the critical path to o_tx_data. Captured on
+                // the 08 command, which auto-pauses the CPU (state is stable).
+                byte_to_send = telemetry_snapshot[(79 - dump_idx[6:0])*8 +: 8];
             else
                 byte_to_send = i_debug_mem_data;
         end
@@ -239,6 +244,7 @@ module DEBUG_UNIT #(
             dump_idx          <= 11'd0;
             query             <= CMD_DUMP_STATE;
             sampled_status    <= 8'b0;
+            telemetry_snapshot <= {616{1'b0}};
             run_mode          <= 1'b0;
         end else begin
             o_rx_rd          <= 1'b0;
@@ -395,6 +401,12 @@ module DEBUG_UNIT #(
                 STATE_DUMP_SETUP: begin
                     if (query == CMD_DUMP_STATE && dump_idx >= 9'd80 && dump_idx <= 9'd335) begin
                         o_debug_reg_addr <= reg_num;
+                    end else if (query == CMD_TELEMETRY && dump_idx == 0) begin
+                        // 08 cleared run_mode on the previous edge, so the CPU is
+                        // now frozen and the combinational telemetry bus is stable.
+                        // Capture it once to break the pipeline -> telemetry ->
+                        // byte-mux -> o_tx_data critical path.
+                        telemetry_snapshot <= i_telemetry;
                     end
                     state <= STATE_DUMP_SEND;
                 end
