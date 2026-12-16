@@ -12,11 +12,21 @@ module CONTROL_UNIT (
     output wire        legal,
     output wire        upper,
     output wire        uses_rs1,
-    output wire        uses_rs2
+    output wire        uses_rs2,
+    output reg         halt
 );
     wire is_r   = instruction[6:0] == 7'b0110011;
     wire is_i   = instruction[6:0] == 7'b0010011;
     wire is_lui = instruction[6:0] == 7'b0110111;
+
+    // TP3 custom-0 HALT: .word 0x0000000b. Only this complete word stops
+    // execution; padding, other custom encodings and uninitialized IMEM do not.
+    always @(*) begin
+        case (instruction)
+            32'h0000000b: halt = 1'b1;
+            default:      halt = 1'b0;
+        endcase
+    end
 
     always @(*) begin
         MemtoReg = 1'b0;
@@ -51,10 +61,10 @@ module CONTROL_UNIT (
         .ALUOp(ALUOp), .alu_func(alu_func)
     );
 
-    assign legal    = ALUOp[1] || beq || bne;
+    assign legal    = ALUOp[1] || beq || bne || halt;
     assign RegWrite = ALUOp[1] && !MemWrite;
     assign ALUSrc   = legal && (is_i || is_lui || MemtoReg || MemWrite);
     assign upper    = legal && is_lui;
-    assign uses_rs1 = legal && !is_lui && !jal;
+    assign uses_rs1 = legal && !is_lui && !jal && !halt;
     assign uses_rs2 = legal && (is_r || MemWrite || beq || bne);
 endmodule

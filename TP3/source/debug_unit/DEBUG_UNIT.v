@@ -28,7 +28,7 @@ module DEBUG_UNIT #(
 
     // --- Control de Ejecución sobre el PIPELINE ---
     output reg                    o_pipeline_reset, // Reset de la CPU
-    output reg                    o_pipeline_clk_en,// Habilitador de reloj CPU
+    output wire                   o_pipeline_clk_en,// Habilitador de reloj CPU
 
     // --- Interfaz de Carga de Memoria IMEM ---
     output reg                    o_imem_we,        // Habilita escritura en IMEM
@@ -57,7 +57,8 @@ module DEBUG_UNIT #(
 
     // --- Interfaz de Consulta de Registros ---
     output reg  [4:0]            o_debug_reg_addr, // Índice de registro (0-31)
-    input  wire [DATA_WIDTH-1:0]  i_debug_reg_data  // Valor del registro
+    input  wire [DATA_WIDTH-1:0]  i_debug_reg_data, // Valor del registro
+    input  wire                   i_pipeline_halted
 );
 
     // Opcodes de Comandos UART (1 Byte)
@@ -105,6 +106,10 @@ module DEBUG_UNIT #(
     reg [8:0] dump_idx;
     reg [7:0] byte_to_send;
     reg       run_mode;
+
+    // CMD_HALT is a resumable pause. Program HALT inhibits execution as soon
+    // as the pipeline empties; STEP and RUN still follow their normal ACK paths.
+    assign o_pipeline_clk_en = !i_pipeline_halted && (run_mode || state == STATE_STEP_PULSE);
 
     // INTF_RX consume o_rx_rd en el flanco siguiente: no releer el byte anterior.
     // En ese flanco puede guardar un byte nuevo, disponible tras esta espera.
@@ -189,7 +194,6 @@ module DEBUG_UNIT #(
             o_tx_wr           <= 1'b0;
             o_tx_data         <= 8'h00;
             o_pipeline_reset  <= 1'b1;
-            o_pipeline_clk_en <= 1'b0;
             o_imem_we         <= 1'b0;
             o_imem_addr       <= {ADDR_WIDTH{1'b0}};
             o_imem_data       <= {INSTR_WIDTH{1'b0}};
@@ -213,8 +217,8 @@ module DEBUG_UNIT #(
             o_debug_reg_we   <= 1'b0;
             o_pipeline_reset <= 1'b0;
 
-            if (run_mode)
-                o_pipeline_clk_en <= 1'b1;
+            if (i_pipeline_halted)
+                run_mode <= 1'b0;
 
             case (state)
                 STATE_IDLE: begin
@@ -223,34 +227,29 @@ module DEBUG_UNIT #(
                         case (i_rx_data)
                             CMD_HALT: begin
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b0;
                                 ack_code          <= CMD_HALT;
                                 state             <= STATE_SEND_ACK;
                             end
                             CMD_RESET: begin
                                 initial_window    <= 1'b1;
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b0;
                                 o_pipeline_reset  <= 1'b1;
                                 ack_code          <= CMD_RESET;
                                 state             <= STATE_RESET_PULSE;
                             end
                             CMD_WRITE_IMEM: begin
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b0;
                                 state             <= STATE_WMEM_ADDR;
                             end
                             CMD_STEP: begin
                                 initial_window    <= 1'b0;
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b1;
                                 ack_code          <= CMD_STEP;
                                 state             <= STATE_STEP_PULSE;
                             end
                             CMD_RUN: begin
                                 initial_window    <= 1'b0;
-                                run_mode          <= 1'b1;
-                                o_pipeline_clk_en <= 1'b1;
+                                run_mode          <= !i_pipeline_halted;
                                 ack_code          <= CMD_RUN;
                                 state             <= STATE_SEND_ACK;
                             end
@@ -358,10 +357,7 @@ module DEBUG_UNIT #(
                     state            <= STATE_SEND_ACK;
                 end
 
-                STATE_STEP_PULSE: begin
-                    o_pipeline_clk_en <= 1'b0;
-                    state             <= STATE_SEND_ACK;
-                end
+                STATE_STEP_PULSE: state <= STATE_SEND_ACK;
 
                 STATE_DUMP_SETUP: begin
                     if (dump_idx >= 9'd80 && dump_idx <= 9'd335) begin

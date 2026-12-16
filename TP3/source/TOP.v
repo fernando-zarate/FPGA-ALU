@@ -41,6 +41,7 @@ module TOP #(
     // --- Interconexiones entre DEBUG_UNIT y PIPELINE ---
     wire                  pipeline_reset;
     wire                  pipeline_clk_en;
+    wire                  pipeline_halted;
 
     wire                  imem_we;
     wire [ADDR_WIDTH-1:0] imem_addr;
@@ -98,6 +99,7 @@ module TOP #(
         .i_tx_full(tx_full), .o_tx_data(debug_tx_data), .o_tx_wr(debug_tx_wr),
         // Control hacia PIPELINE
         .o_pipeline_reset(pipeline_reset), .o_pipeline_clk_en(pipeline_clk_en),
+        .i_pipeline_halted(pipeline_halted),
         // Carga de programa a IMEM
         .o_imem_we(imem_we), .o_imem_addr(imem_addr), .o_imem_data(imem_data),
         .o_debug_reg_we(debug_reg_we), .o_debug_write_addr(debug_write_addr),
@@ -117,7 +119,7 @@ module TOP #(
     PIPELINE #(
         .DATA_WIDTH(DATA_WIDTH), .INSTR_WIDTH(INSTR_WIDTH), .ADDR_WIDTH(ADDR_WIDTH)
     ) u_pipeline (
-        .clk(i_clock), .reset(pipeline_reset), .clk_en(pipeline_clk_en),
+        .clk(i_clock), .reset(pipeline_reset), .clk_en(pipeline_clk_en), .o_halted(pipeline_halted),
         .imem_we(imem_we), .imem_addr(imem_addr), .imem_data(imem_data),
         .debug_reg_addr(debug_reg_addr), .debug_reg_data(debug_reg_data),
         .debug_reg_we(debug_reg_we), .debug_write_addr(debug_write_addr),

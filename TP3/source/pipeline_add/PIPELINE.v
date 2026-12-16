@@ -36,7 +36,8 @@ module PIPELINE #(
     output wire [DATA_WIDTH-1:0]  o_alu_res_mem,    // Resultado en MEM
     output wire [4:0]            o_rd_mem,         // rd en MEM
     output wire [DATA_WIDTH-1:0]  o_alu_res_wb,     // Resultado en WB
-    output wire [4:0]            o_rd_wb           // rd en WB
+    output wire [4:0]            o_rd_wb,          // rd en WB
+    output wire                  o_halted         // HALT accepted and all slots empty
 );
 
     // --- Cables Internos de Interconexión ---
@@ -79,11 +80,25 @@ module PIPELINE #(
     wire [4:0] rs2_id = uses_rs2_id ? instr_id[24:20] : 5'd0;
     wire writes_mem = valid_mem && reg_write_mem && rd_mem != 0;
     wire writes_wb  = valid_wb  && reg_write_wb  && rd_wb  != 0;
-    wire stall_id;
-    // A redirect wins over a front-end hold, but only on an enabled edge.
-    // Both younger slots are squashed; EX and older instructions advance.
-    wire fetch_en = clk_en && (redirect_ex || !stall_id);
-    wire decode_valid = valid_id && legal_id && !redirect_ex;
+    wire stall_id, halt_id;
+    reg stop_requested;
+
+    // HALT is consumed in ID. An older redirect squashes it; otherwise the
+    // accepting edge clears IF/ID and returns the debugger PC to the HALT.
+    wire fetch_en = clk_en && !stop_requested && (redirect_ex || !stall_id);
+    wire accept_halt = fetch_en && valid_id && halt_id && !redirect_ex;
+    wire decode_valid = valid_id && legal_id && !halt_id && !redirect_ex;
+    always @(posedge clk or posedge reset) begin
+        if (reset)
+            stop_requested <= 1'b0;
+        else if (accept_halt)
+            stop_requested <= 1'b1;
+    end
+
+    // Only registered state feeds completion. Older slots keep advancing on
+    // RUN/STEP until the last retirement, with no extra step to signal HALT.
+    assign o_halted = stop_requested && !(valid_id || valid_ex || valid_mem || valid_wb);
+    wire advance = clk_en && !o_halted;
 
     // WB and ID/EX sample on the same edge, before the bank update is visible.
     wire [DATA_WIDTH-1:0] operand1_id = writes_wb && rd_wb == rs1_id ? write_data_wb : rdata1_id;
@@ -110,7 +125,7 @@ module PIPELINE #(
     // -------------------------------------------------------------
     PC #(ADDR_WIDTH) u_pc (
         .clk(clk), .reset(reset), .clk_en(fetch_en),
-        .pc_in(redirect_ex ? target_ex : pc_next), .pc_out(pc_curr)
+        .pc_in(redirect_ex ? target_ex : (accept_halt ? pc_id : pc_next)), .pc_out(pc_curr)
     );
 
     ADDER_PC #(ADDR_WIDTH) u_adder_pc (
@@ -125,7 +140,7 @@ module PIPELINE #(
 
     IF_ID #(INSTR_WIDTH, ADDR_WIDTH) u_reg_if_id (
         .clk(clk), .reset(reset), .clk_en(fetch_en),
-        .valid_in(!redirect_ex), .valid_out(valid_id),
+        .valid_in(!redirect_ex && !accept_halt), .valid_out(valid_id),
         .instr_in(instr_if), .pc_in(pc_curr),
         .instr_out(instr_id), .pc_out(pc_id)
     );
@@ -138,7 +153,7 @@ module PIPELINE #(
         .ALUSrc(alu_src_id), .MemtoReg(mem_to_reg_id), .MemWrite(mem_write_id),
         .beq(beq_id), .bne(bne_id), .jal(jal_id), .jalr(jalr_id),
         .alu_func(alu_func_id), .upper(upper_id), .legal(legal_id),
-        .uses_rs1(uses_rs1_id), .uses_rs2(uses_rs2_id)
+        .uses_rs1(uses_rs1_id), .uses_rs2(uses_rs2_id), .halt(halt_id)
     );
 
     IMM_GEN #(DATA_WIDTH) u_imm_gen (
@@ -155,12 +170,12 @@ module PIPELINE #(
     REGISTER #(DATA_WIDTH) u_regfile (
         .clk            (clk),
         .reset          (reset),
-        .reg_write      (writes_wb && clk_en),
+        .reg_write      (writes_wb && advance),
         .read_reg1      (rs1_id),
         .read_reg2      (rs2_id),
         .write_reg      (rd_wb),              // rd que regresa desde WB
         .write_data     (write_data_wb),      // Selected WB result
-        .debug_we       (debug_reg_we && !clk_en), // Depuración solo con CPU pausada
+        .debug_we       (debug_reg_we && !clk_en && !stop_requested),
         .debug_write_addr(debug_write_addr),
         .debug_write_data(debug_write_data),
         .read_data1     (rdata1_id),
@@ -170,7 +185,7 @@ module PIPELINE #(
     );
 
     ID_EX #(DATA_WIDTH, ADDR_WIDTH) u_reg_id_ex (
-        .clk(clk), .reset(reset), .clk_en(clk_en),
+        .clk(clk), .reset(reset), .clk_en(advance),
         .valid_in(decode_valid && !stall_id), .valid_out(valid_ex),
         .beq_in(beq_id), .bne_in(bne_id), .jal_in(jal_id), .jalr_in(jalr_id),
         .beq_out(beq_ex), .bne_out(bne_ex), .jal_out(jal_ex), .jalr_out(jalr_ex),
@@ -220,7 +235,7 @@ module PIPELINE #(
     );
 
     EX_MEM #(DATA_WIDTH, ADDR_WIDTH) u_reg_ex_mem (
-        .clk(clk), .reset(reset), .clk_en(clk_en),
+        .clk(clk), .reset(reset), .clk_en(advance),
         .valid_in(valid_ex && !misaligned_ex), .valid_out(valid_mem),
         .zero_in(zero_ex), .alu_result_in(alu_res_ex),
         .rd_in(misaligned_ex ? 5'd0 : rd_ex), .pc_in(pc_ex),
@@ -237,13 +252,13 @@ module PIPELINE #(
     // ETAPA 4: MEM
     // -------------------------------------------------------------
     DATA_MEMORY #(.DATA_WIDTH(DATA_WIDTH), .BYTES(DMEM_BYTES)) u_dmem (
-        .clk(clk), .write_en(clk_en && valid_mem && mem_write_mem && !reset),
+        .clk(clk), .write_en(advance && valid_mem && mem_write_mem && !reset),
         .address(alu_res_mem), .funct3(mem_func_mem),
         .write_data(store_data_mem), .read_data(load_data_mem)
     );
 
     MEM_WB #(DATA_WIDTH, ADDR_WIDTH) u_reg_mem_wb (
-        .clk(clk), .reset(reset), .clk_en(clk_en),
+        .clk(clk), .reset(reset), .clk_en(advance),
         .valid_in(valid_mem), .valid_out(valid_wb),
         .alu_result_in(alu_res_mem), .rd_in(rd_mem), .pc_in(pc_mem),
         .alu_result_out(alu_res_wb), .rd_out(rd_wb), .pc_out(pc_wb),
