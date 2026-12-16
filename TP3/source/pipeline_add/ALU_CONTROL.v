@@ -25,7 +25,7 @@ module ALU_CONTROL (
     always @(*) begin
         ALUOp = DISABLED;
         if (force_add) begin
-            ALUOp = BASE; // LUI or base + memory offset
+            ALUOp = BASE; // LUI, memory address or jump link
         end else begin
             case (funct3)
                 ADD: if (base_r || is_i) ALUOp = BASE;

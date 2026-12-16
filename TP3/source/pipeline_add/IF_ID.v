@@ -23,8 +23,8 @@ module IF_ID #(
             pc_out    <= {ADDR_WIDTH{1'b0}};
         end else if (clk_en) begin
             valid_out <= valid_in;
-            instr_out <= instr_in;
-            pc_out    <= pc_in;
+            instr_out <= valid_in ? instr_in : {INSTR_WIDTH{1'b0}};
+            pc_out    <= valid_in ? pc_in : {ADDR_WIDTH{1'b0}};
         end
     end
 endmodule

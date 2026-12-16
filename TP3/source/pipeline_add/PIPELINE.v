@@ -41,6 +41,10 @@ module PIPELINE #(
 
     // --- Cables Internos de Interconexión ---
     wire [ADDR_WIDTH-1:0]  pc_curr, pc_next;
+    wire [ADDR_WIDTH-1:0]  target_ex;
+    wire                  redirect_ex, misaligned_ex;
+    wire                  beq_id, bne_id, jal_id, jalr_id;
+    wire                  beq_ex, bne_ex, jal_ex, jalr_ex;
     wire [INSTR_WIDTH-1:0] instr_if;
     wire [INSTR_WIDTH-1:0] instr_id;
     wire [DATA_WIDTH-1:0]  rdata1_id, rdata2_id;
@@ -66,7 +70,8 @@ module PIPELINE #(
     wire [2:0]            mem_func_ex, mem_func_mem;
     wire [31:0]           store_data_mem;
     wire [DATA_WIDTH-1:0] load_data_mem, load_data_wb;
-    wire [DATA_WIDTH-1:0]  immediate_id, immediate_ex, alu_operand_b, write_data_wb;
+    wire [DATA_WIDTH-1:0]  immediate_id, immediate_ex, write_data_wb;
+    wire [DATA_WIDTH-1:0]  alu_operand_a, alu_operand_b;
 
     // Unused fields read x0. LUI thus adds its immediate to zero, and no
     // immediate bits can match a pending nonzero destination.
@@ -75,8 +80,10 @@ module PIPELINE #(
     wire writes_mem = valid_mem && reg_write_mem && rd_mem != 0;
     wire writes_wb  = valid_wb  && reg_write_wb  && rd_wb  != 0;
     wire stall_id;
-    wire fetch_en = clk_en && !stall_id;
-    wire decode_valid = valid_id && legal_id;
+    // A redirect wins over a front-end hold, but only on an enabled edge.
+    // Both younger slots are squashed; EX and older instructions advance.
+    wire fetch_en = clk_en && (redirect_ex || !stall_id);
+    wire decode_valid = valid_id && legal_id && !redirect_ex;
 
     // WB and ID/EX sample on the same edge, before the bank update is visible.
     wire [DATA_WIDTH-1:0] operand1_id = writes_wb && rd_wb == rs1_id ? write_data_wb : rdata1_id;
@@ -102,7 +109,8 @@ module PIPELINE #(
     // ETAPA 1: IF
     // -------------------------------------------------------------
     PC #(ADDR_WIDTH) u_pc (
-        .clk(clk), .reset(reset), .clk_en(fetch_en), .pc_in(pc_next), .pc_out(pc_curr)
+        .clk(clk), .reset(reset), .clk_en(fetch_en),
+        .pc_in(redirect_ex ? target_ex : pc_next), .pc_out(pc_curr)
     );
 
     ADDER_PC #(ADDR_WIDTH) u_adder_pc (
@@ -117,7 +125,7 @@ module PIPELINE #(
 
     IF_ID #(INSTR_WIDTH, ADDR_WIDTH) u_reg_if_id (
         .clk(clk), .reset(reset), .clk_en(fetch_en),
-        .valid_in(1'b1), .valid_out(valid_id),
+        .valid_in(!redirect_ex), .valid_out(valid_id),
         .instr_in(instr_if), .pc_in(pc_curr),
         .instr_out(instr_id), .pc_out(pc_id)
     );
@@ -128,12 +136,14 @@ module PIPELINE #(
     CONTROL_UNIT u_control (
         .instruction(instr_id), .ALUOp(alu_op_id), .RegWrite(reg_write_id),
         .ALUSrc(alu_src_id), .MemtoReg(mem_to_reg_id), .MemWrite(mem_write_id),
+        .beq(beq_id), .bne(bne_id), .jal(jal_id), .jalr(jalr_id),
         .alu_func(alu_func_id), .upper(upper_id), .legal(legal_id),
         .uses_rs1(uses_rs1_id), .uses_rs2(uses_rs2_id)
     );
 
     IMM_GEN #(DATA_WIDTH) u_imm_gen (
-        .instruction(instr_id), .upper(upper_id), .store(mem_write_id), .immediate(immediate_id)
+        .instruction(instr_id), .upper(upper_id), .store(mem_write_id),
+        .branch(beq_id || bne_id), .jal(jal_id), .immediate(immediate_id)
     );
 
     HAZARD_DETECTION_UNIT u_hazard (
@@ -162,13 +172,14 @@ module PIPELINE #(
     ID_EX #(DATA_WIDTH, ADDR_WIDTH) u_reg_id_ex (
         .clk(clk), .reset(reset), .clk_en(clk_en),
         .valid_in(decode_valid && !stall_id), .valid_out(valid_ex),
+        .beq_in(beq_id), .bne_in(bne_id), .jal_in(jal_id), .jalr_in(jalr_id),
+        .beq_out(beq_ex), .bne_out(bne_ex), .jal_out(jal_ex), .jalr_out(jalr_ex),
         .rs1_in(rs1_id), .rs1_out(rs1_ex), .rs2_in(rs2_id), .rs2_out(rs2_ex),
         .uses_rs1_in(uses_rs1_id), .uses_rs1_out(uses_rs1_ex),
         .uses_rs2_in(uses_rs2_id), .uses_rs2_out(uses_rs2_ex),
         .alu_func_in(alu_func_id), .alu_func_out(alu_func_ex),
         .read_data1_in(operand1_id), .read_data2_in(operand2_id),
-        // S-type bits [11:7] encode an offset, not a debug destination.
-        .rd_in(mem_write_id ? 5'd0 : instr_id[11:7]), .pc_in(pc_id),
+        .rd_in(reg_write_id ? instr_id[11:7] : 5'd0), .pc_in(pc_id),
         .read_data1_out(rdata1_ex), .read_data2_out(rdata2_ex),
         .rd_out(rd_ex), .pc_out(pc_ex),
         .immediate_in(immediate_id), .immediate_out(immediate_ex),
@@ -192,21 +203,30 @@ module PIPELINE #(
         .operand1_ex(operand1_ex), .operand2_ex(operand2_ex)
     );
 
-    assign alu_operand_b = alu_src_ex ? immediate_ex : operand2_ex;
+    BRANCH_UNIT #(DATA_WIDTH, ADDR_WIDTH) u_branch (
+        .valid(valid_ex), .beq(beq_ex), .bne(bne_ex), .jal(jal_ex), .jalr(jalr_ex),
+        .pc(pc_ex), .rs1_data(operand1_ex), .rs2_data(operand2_ex), .immediate(immediate_ex),
+        .target(target_ex), .redirect(redirect_ex), .misaligned(misaligned_ex)
+    );
+
+    // Use the ordinary ALU result path for links, including WB-to-ID bypass.
+    wire jump_ex = jal_ex || jalr_ex;
+    assign alu_operand_a = jump_ex ? pc_ex : operand1_ex;
+    assign alu_operand_b = jump_ex ? 64'd4 : (alu_src_ex ? immediate_ex : operand2_ex);
 
     ALU #(DATA_WIDTH) u_alu (
-        .a(operand1_ex), .b(alu_operand_b), .alu_op(alu_op_ex), .alu_func(alu_func_ex),
+        .a(alu_operand_a), .b(alu_operand_b), .alu_op(alu_op_ex), .alu_func(alu_func_ex),
         .alu_result(alu_res_ex), .zero(zero_ex)
     );
 
     EX_MEM #(DATA_WIDTH, ADDR_WIDTH) u_reg_ex_mem (
         .clk(clk), .reset(reset), .clk_en(clk_en),
-        .valid_in(valid_ex), .valid_out(valid_mem),
+        .valid_in(valid_ex && !misaligned_ex), .valid_out(valid_mem),
         .zero_in(zero_ex), .alu_result_in(alu_res_ex),
-        .rd_in(rd_ex), .pc_in(pc_ex),
+        .rd_in(misaligned_ex ? 5'd0 : rd_ex), .pc_in(pc_ex),
         .zero_out(zero_mem), .alu_result_out(alu_res_mem),
         .rd_out(rd_mem), .pc_out(pc_mem),
-        .reg_write_in(reg_write_ex), .reg_write_out(reg_write_mem),
+        .reg_write_in(reg_write_ex && !misaligned_ex), .reg_write_out(reg_write_mem),
         .mem_write_in(mem_write_ex), .mem_write_out(mem_write_mem),
         .mem_func_in(mem_func_ex), .mem_func_out(mem_func_mem),
         .store_data_in(operand2_ex[31:0]), .store_data_out(store_data_mem),

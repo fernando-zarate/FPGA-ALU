@@ -9,6 +9,8 @@ module ID_EX #(
     input  wire                  clk_en,
     input  wire                  valid_in,
     output reg                   valid_out,
+    input  wire                  beq_in, bne_in, jal_in, jalr_in,
+    output reg                   beq_out, bne_out, jal_out, jalr_out,
     input  wire [4:0]            rs1_in, rs2_in,
     output reg  [4:0]            rs1_out, rs2_out,
     input  wire                  uses_rs1_in, uses_rs2_in,
@@ -41,6 +43,10 @@ module ID_EX #(
     always @(posedge clk or posedge reset) begin
         if (reset) begin
             valid_out      <= 1'b0;
+            beq_out        <= 1'b0;
+            bne_out        <= 1'b0;
+            jal_out        <= 1'b0;
+            jalr_out       <= 1'b0;
             rs1_out        <= 5'b0;
             rs2_out        <= 5'b0;
             uses_rs1_out   <= 1'b0;
@@ -59,15 +65,20 @@ module ID_EX #(
             mem_func_out   <= 3'b0;
         end else if (clk_en) begin
             valid_out      <= valid_in;
+            beq_out        <= valid_in && beq_in;
+            bne_out        <= valid_in && bne_in;
+            jal_out        <= valid_in && jal_in;
+            jalr_out       <= valid_in && jalr_in;
             rs1_out        <= rs1_in;
             rs2_out        <= rs2_in;
             uses_rs1_out   <= valid_in && uses_rs1_in;
             uses_rs2_out   <= valid_in && uses_rs2_in;
             alu_func_out   <= alu_func_in;
-            read_data1_out <= read_data1_in;
-            read_data2_out <= read_data2_in;
-            rd_out         <= rd_in;
-            pc_out         <= pc_in;
+            // The UART dump has no valid bit. Hide squashed operands and rd.
+            read_data1_out <= valid_in ? read_data1_in : {DATA_WIDTH{1'b0}};
+            read_data2_out <= valid_in ? read_data2_in : {DATA_WIDTH{1'b0}};
+            rd_out         <= valid_in ? rd_in : 5'd0;
+            pc_out         <= valid_in ? pc_in : {ADDR_WIDTH{1'b0}};
             immediate_out  <= immediate_in;
             alu_op_out     <= valid_in ? alu_op_in : 2'b00;
             alu_src_out    <= valid_in && alu_src_in;
