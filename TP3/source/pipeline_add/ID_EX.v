@@ -28,6 +28,10 @@ module ID_EX #(
     input  wire                  alu_src_in,
     input  wire                  reg_write_in,
     input  wire                  mem_to_reg_in,
+    input  wire                  mem_write_in,
+    input  wire [2:0]            mem_func_in,
+    output reg                   mem_write_out,
+    output reg  [2:0]            mem_func_out,
     output reg  [DATA_WIDTH-1:0] immediate_out,
     output reg  [1:0]            alu_op_out,
     output reg                   alu_src_out,
@@ -51,6 +55,8 @@ module ID_EX #(
             alu_src_out    <= 1'b0;
             reg_write_out  <= 1'b0;
             mem_to_reg_out <= 1'b0;
+            mem_write_out  <= 1'b0;
+            mem_func_out   <= 3'b0;
         end else if (clk_en) begin
             valid_out      <= valid_in;
             rs1_out        <= rs1_in;
@@ -67,6 +73,8 @@ module ID_EX #(
             alu_src_out    <= valid_in && alu_src_in;
             reg_write_out  <= valid_in && reg_write_in;
             mem_to_reg_out <= valid_in && mem_to_reg_in;
+            mem_write_out  <= valid_in && mem_write_in;
+            mem_func_out   <= mem_func_in;
         end
     end
 endmodule

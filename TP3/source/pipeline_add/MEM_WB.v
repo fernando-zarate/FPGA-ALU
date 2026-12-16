@@ -17,6 +17,8 @@ module MEM_WB #(
     output reg  [ADDR_WIDTH-1:0]  pc_out,        // PC en etapa de escritura final
     input  wire                  reg_write_in,
     input  wire                  mem_to_reg_in,
+    input  wire [DATA_WIDTH-1:0] load_data_in,
+    output reg  [DATA_WIDTH-1:0] load_data_out,
     output reg                   reg_write_out,
     output reg                   mem_to_reg_out
 );
@@ -28,6 +30,7 @@ module MEM_WB #(
             pc_out         <= {ADDR_WIDTH{1'b0}};
             reg_write_out  <= 1'b0;
             mem_to_reg_out <= 1'b0;
+            load_data_out  <= {DATA_WIDTH{1'b0}};
         end else if (clk_en) begin
             valid_out      <= valid_in;
             alu_result_out <= alu_result_in;
@@ -35,8 +38,7 @@ module MEM_WB #(
             pc_out         <= pc_in;
             reg_write_out  <= reg_write_in;
             mem_to_reg_out <= mem_to_reg_in;
+            load_data_out  <= load_data_in;
         end
     end
 endmodule
-
-// solamente un pasamanos de los datos que salen de EX_MEM.v

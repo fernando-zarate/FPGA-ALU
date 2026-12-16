@@ -5,7 +5,8 @@ module CONTROL_UNIT (
     output wire [1:0]  ALUOp,
     output wire        RegWrite,
     output wire        ALUSrc,
-    output wire        MemtoReg,
+    output reg         MemtoReg,
+    output reg         MemWrite,
     output wire [2:0]  alu_func,
     output wire        legal,
     output wire        upper,
@@ -16,17 +17,33 @@ module CONTROL_UNIT (
     wire is_i   = instruction[6:0] == 7'b0010011;
     wire is_lui = instruction[6:0] == 7'b0110111;
 
+    // Only byte, halfword and word transfers are implemented.
+    always @(*) begin
+        MemtoReg = 1'b0;
+        MemWrite = 1'b0;
+        case (instruction[6:0])
+            7'b0000011: case (instruction[14:12])
+                3'b000, 3'b001, 3'b010, 3'b100, 3'b101: MemtoReg = 1'b1;
+                default: MemtoReg = 1'b0;
+            endcase
+            7'b0100011: case (instruction[14:12])
+                3'b000, 3'b001, 3'b010: MemWrite = 1'b1;
+                default: MemWrite = 1'b0;
+            endcase
+            default: begin end
+        endcase
+    end
+
     ALU_CONTROL u_alu_control (
-        .is_r(is_r), .is_i(is_i), .is_lui(is_lui),
+        .is_r(is_r), .is_i(is_i), .force_add(is_lui || MemtoReg || MemWrite),
         .funct7(instruction[31:25]), .funct3(instruction[14:12]),
         .ALUOp(ALUOp), .alu_func(alu_func)
     );
 
     assign legal    = ALUOp[1];
-    assign RegWrite = legal;
-    assign ALUSrc   = legal && (is_i || is_lui);
-    assign MemtoReg = 1'b0;
+    assign RegWrite = legal && !MemWrite;
+    assign ALUSrc   = legal && !is_r;
     assign upper    = legal && is_lui;
-    assign uses_rs1 = legal && (is_r || is_i);
-    assign uses_rs2 = legal && is_r;
+    assign uses_rs1 = legal && !is_lui;
+    assign uses_rs2 = legal && (is_r || MemWrite);
 endmodule

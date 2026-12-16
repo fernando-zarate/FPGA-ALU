@@ -3,7 +3,8 @@
 module PIPELINE #(
     parameter DATA_WIDTH  = 64,
     parameter INSTR_WIDTH = 32,
-    parameter ADDR_WIDTH  = 64
+    parameter ADDR_WIDTH  = 64,
+    parameter DMEM_BYTES  = 1024
 )(
     // Reloj y Control Global provenientes de la DEBUG_UNIT
     input  wire                   clk,
@@ -61,6 +62,10 @@ module PIPELINE #(
     wire                  alu_src_id, alu_src_ex;
     wire                  reg_write_id, reg_write_ex, reg_write_mem, reg_write_wb;
     wire                  mem_to_reg_id, mem_to_reg_ex, mem_to_reg_mem, mem_to_reg_wb;
+    wire                  mem_write_id, mem_write_ex, mem_write_mem;
+    wire [2:0]            mem_func_ex, mem_func_mem;
+    wire [31:0]           store_data_mem;
+    wire [DATA_WIDTH-1:0] load_data_mem, load_data_wb;
     wire [DATA_WIDTH-1:0]  immediate_id, immediate_ex, alu_operand_b, write_data_wb;
 
     // Unused fields read x0. LUI thus adds its immediate to zero, and no
@@ -69,12 +74,14 @@ module PIPELINE #(
     wire [4:0] rs2_id = uses_rs2_id ? instr_id[24:20] : 5'd0;
     wire writes_mem = valid_mem && reg_write_mem && rd_mem != 0;
     wire writes_wb  = valid_wb  && reg_write_wb  && rd_wb  != 0;
+    wire stall_id;
+    wire fetch_en = clk_en && !stall_id;
+    wire decode_valid = valid_id && legal_id;
 
     // WB and ID/EX sample on the same edge, before the bank update is visible.
     wire [DATA_WIDTH-1:0] operand1_id = writes_wb && rd_wb == rs1_id ? write_data_wb : rdata1_id;
     wire [DATA_WIDTH-1:0] operand2_id = writes_wb && rd_wb == rs2_id ? write_data_wb : rdata2_id;
-    // Data memory is not connected yet.
-    assign write_data_wb = mem_to_reg_wb ? {DATA_WIDTH{1'b0}} : alu_res_wb;
+    assign write_data_wb = mem_to_reg_wb ? load_data_wb : alu_res_wb;
 
     // Conexión de puertos de monitoreo para DEBUG_UNIT
     assign o_pc_if       = pc_curr;
@@ -95,7 +102,7 @@ module PIPELINE #(
     // ETAPA 1: IF
     // -------------------------------------------------------------
     PC #(ADDR_WIDTH) u_pc (
-        .clk(clk), .reset(reset), .clk_en(clk_en), .pc_in(pc_next), .pc_out(pc_curr)
+        .clk(clk), .reset(reset), .clk_en(fetch_en), .pc_in(pc_next), .pc_out(pc_curr)
     );
 
     ADDER_PC #(ADDR_WIDTH) u_adder_pc (
@@ -109,7 +116,7 @@ module PIPELINE #(
     );
 
     IF_ID #(INSTR_WIDTH, ADDR_WIDTH) u_reg_if_id (
-        .clk(clk), .reset(reset), .clk_en(clk_en),
+        .clk(clk), .reset(reset), .clk_en(fetch_en),
         .valid_in(1'b1), .valid_out(valid_id),
         .instr_in(instr_if), .pc_in(pc_curr),
         .instr_out(instr_id), .pc_out(pc_id)
@@ -120,13 +127,19 @@ module PIPELINE #(
     // -------------------------------------------------------------
     CONTROL_UNIT u_control (
         .instruction(instr_id), .ALUOp(alu_op_id), .RegWrite(reg_write_id),
-        .ALUSrc(alu_src_id), .MemtoReg(mem_to_reg_id),
+        .ALUSrc(alu_src_id), .MemtoReg(mem_to_reg_id), .MemWrite(mem_write_id),
         .alu_func(alu_func_id), .upper(upper_id), .legal(legal_id),
         .uses_rs1(uses_rs1_id), .uses_rs2(uses_rs2_id)
     );
 
     IMM_GEN #(DATA_WIDTH) u_imm_gen (
-        .instruction(instr_id), .upper(upper_id), .immediate(immediate_id)
+        .instruction(instr_id), .upper(upper_id), .store(mem_write_id), .immediate(immediate_id)
+    );
+
+    HAZARD_DETECTION_UNIT u_hazard (
+        .consumer_valid(decode_valid), .rs1_id(rs1_id), .rs2_id(rs2_id),
+        .load_ex(valid_ex && reg_write_ex && mem_to_reg_ex), .rd_ex(rd_ex),
+        .stall(stall_id)
     );
 
     REGISTER #(DATA_WIDTH) u_regfile (
@@ -148,19 +161,22 @@ module PIPELINE #(
 
     ID_EX #(DATA_WIDTH, ADDR_WIDTH) u_reg_id_ex (
         .clk(clk), .reset(reset), .clk_en(clk_en),
-        .valid_in(valid_id && legal_id), .valid_out(valid_ex),
+        .valid_in(decode_valid && !stall_id), .valid_out(valid_ex),
         .rs1_in(rs1_id), .rs1_out(rs1_ex), .rs2_in(rs2_id), .rs2_out(rs2_ex),
         .uses_rs1_in(uses_rs1_id), .uses_rs1_out(uses_rs1_ex),
         .uses_rs2_in(uses_rs2_id), .uses_rs2_out(uses_rs2_ex),
         .alu_func_in(alu_func_id), .alu_func_out(alu_func_ex),
         .read_data1_in(operand1_id), .read_data2_in(operand2_id),
-        .rd_in(instr_id[11:7]), .pc_in(pc_id),
+        // S-type bits [11:7] encode an offset, not a debug destination.
+        .rd_in(mem_write_id ? 5'd0 : instr_id[11:7]), .pc_in(pc_id),
         .read_data1_out(rdata1_ex), .read_data2_out(rdata2_ex),
         .rd_out(rd_ex), .pc_out(pc_ex),
         .immediate_in(immediate_id), .immediate_out(immediate_ex),
         .alu_op_in(alu_op_id), .alu_op_out(alu_op_ex),
         .alu_src_in(alu_src_id), .alu_src_out(alu_src_ex),
         .reg_write_in(reg_write_id), .reg_write_out(reg_write_ex),
+        .mem_write_in(mem_write_id), .mem_write_out(mem_write_ex),
+        .mem_func_in(instr_id[14:12]), .mem_func_out(mem_func_ex),
         .mem_to_reg_in(mem_to_reg_id), .mem_to_reg_out(mem_to_reg_ex)
     );
 
@@ -191,18 +207,28 @@ module PIPELINE #(
         .zero_out(zero_mem), .alu_result_out(alu_res_mem),
         .rd_out(rd_mem), .pc_out(pc_mem),
         .reg_write_in(reg_write_ex), .reg_write_out(reg_write_mem),
+        .mem_write_in(mem_write_ex), .mem_write_out(mem_write_mem),
+        .mem_func_in(mem_func_ex), .mem_func_out(mem_func_mem),
+        .store_data_in(operand2_ex[31:0]), .store_data_out(store_data_mem),
         .mem_to_reg_in(mem_to_reg_ex), .mem_to_reg_out(mem_to_reg_mem)
     );
 
     // -------------------------------------------------------------
-    // ETAPA 4: MEM (Paso directo para operaciones de ALU)
+    // ETAPA 4: MEM
     // -------------------------------------------------------------
+    DATA_MEMORY #(.DATA_WIDTH(DATA_WIDTH), .BYTES(DMEM_BYTES)) u_dmem (
+        .clk(clk), .write_en(clk_en && valid_mem && mem_write_mem && !reset),
+        .address(alu_res_mem), .funct3(mem_func_mem),
+        .write_data(store_data_mem), .read_data(load_data_mem)
+    );
+
     MEM_WB #(DATA_WIDTH, ADDR_WIDTH) u_reg_mem_wb (
         .clk(clk), .reset(reset), .clk_en(clk_en),
         .valid_in(valid_mem), .valid_out(valid_wb),
         .alu_result_in(alu_res_mem), .rd_in(rd_mem), .pc_in(pc_mem),
         .alu_result_out(alu_res_wb), .rd_out(rd_wb), .pc_out(pc_wb),
         .reg_write_in(reg_write_mem), .reg_write_out(reg_write_wb),
+        .load_data_in(load_data_mem), .load_data_out(load_data_wb),
         .mem_to_reg_in(mem_to_reg_mem), .mem_to_reg_out(mem_to_reg_wb)
     );
 

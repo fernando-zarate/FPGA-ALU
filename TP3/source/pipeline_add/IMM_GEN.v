@@ -5,10 +5,12 @@ module IMM_GEN #(
 )(
     input  wire [31:0]           instruction,
     input  wire                  upper,
+    input  wire                  store,
     output wire [DATA_WIDTH-1:0] immediate
 );
-    // SLTIU also sign-extends its I-immediate before unsigned comparison.
+    // S and I share imm[11:5]; stores use the rd field for imm[4:0].
+    wire [4:0] low = store ? instruction[11:7] : instruction[24:20];
     assign immediate = upper
         ? {{(DATA_WIDTH-32){instruction[31]}}, instruction[31:12], 12'b0}
-        : {{(DATA_WIDTH-12){instruction[31]}}, instruction[31:20]};
+        : {{(DATA_WIDTH-12){instruction[31]}}, instruction[31:25], low};
 endmodule

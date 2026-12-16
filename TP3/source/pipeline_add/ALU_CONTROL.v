@@ -5,7 +5,7 @@
 module ALU_CONTROL (
     input  wire       is_r,
     input  wire       is_i,
-    input  wire       is_lui,
+    input  wire       force_add,
     input  wire [6:0] funct7,
     input  wire [2:0] funct3,
     output reg  [1:0] ALUOp,
@@ -20,12 +20,12 @@ module ALU_CONTROL (
     wire base_shift_i = is_i && funct7[6:1] == 6'b000000;
     wire alt_shift_i  = is_i && funct7[6:1] == 6'b010000;
 
-    assign alu_func = is_lui ? ADD : funct3;
+    assign alu_func = force_add ? ADD : funct3;
 
     always @(*) begin
         ALUOp = DISABLED;
-        if (is_lui) begin
-            ALUOp = BASE; // 0 + U-immediate
+        if (force_add) begin
+            ALUOp = BASE; // LUI or base + memory offset
         end else begin
             case (funct3)
                 ADD: if (base_r || is_i) ALUOp = BASE;
