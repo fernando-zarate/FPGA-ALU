@@ -11,10 +11,10 @@ from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, RichLog, Static, TabbedContent, TabPane, TextArea
 
-from .assembler import assemble, decode
+from .assembler import assemble, disassemble
 from .backend import Demo, SAMPLE
 from .initial import INITIAL_SAMPLE, parse_initial_registers
-from .protocol import CommandRejected, Snapshot
+from .protocol import CommandRejected, Snapshot, Telemetry
 
 
 class Confirm(ModalScreen[bool]):
@@ -51,7 +51,7 @@ class Confirm(ModalScreen[bool]):
 
 
 class DebugApp(App):
-    TITLE = "TP3 / ADD LAB"
+    TITLE = "TP3 / RV64 LAB"
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     Screen { background: #09121d; color: #d6e4ef; }
@@ -75,6 +75,9 @@ class DebugApp(App):
     #program-actions Button, #initial-actions Button { width: 1fr; }
     #upload-note { height: auto; color: #ffbd69; }
     #log { height: 5; border-top: solid #34516a; background: #0d1b28; padding: 0 1; }
+    #memory-table { height: 1fr; }
+    #hazard-panel { height: auto; border: round #c59350; padding: 0 1; margin: 0 0 1 0; }
+    #counter-panel { height: auto; border: round #258995; padding: 0 1; }
     .compact #stages { height: 45; grid-size: 1 5; grid-columns: 1fr; grid-rows: 9 9 9 9 9; }
     """
     BINDINGS = [
@@ -98,6 +101,7 @@ class DebugApp(App):
         self.quitting = False
         self.stale = False
         self.snapshot: Snapshot | None = None
+        self.telemetry: Telemetry | None = None
         self.previous: Snapshot | None = None
         self.signed = False
         self.steps = 0
@@ -105,7 +109,7 @@ class DebugApp(App):
         self._transaction_task: asyncio.Task | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static("TP3 / ADD LAB     RISC-V · 64-BIT · FIVE-STAGE PIPELINE", id="brand")
+        yield Static("TP3 / RV64 LAB     RISC-V · 64-BIT · FIVE-STAGE PIPELINE", id="brand")
         yield Static(id="status")
         with Grid(id="toolbar"):
             yield Button("Connect · F9", id="connect", variant="primary")
@@ -121,16 +125,25 @@ class DebugApp(App):
                         for stage in ("IF", "ID", "EX", "MEM", "WB"):
                             yield Static(id=stage.lower(), classes="stage")
                     yield Static(id="inspector")
-                    yield Static("Only exported latch data is shown. Stage valid/empty flags, control bits,\n"
-                                 "IF/EX/MEM/WB instruction words and data memory are not exposed.\n"
-                                 "STEP = one clock cycle, not one instruction. No FPGA cycle counter.", classes="note")
+                    yield Static("STEP = one clock cycle, not one instruction. Controls and hazard state are shown on the Control tab; data memory on the Memory tab.", classes="note")
+            with TabPane("Memory", id="memory-tab"):
+                yield DataTable(id="memory-table", cursor_type="none", zebra_stripes=True)
+            with TabPane("Control / Hazards", id="control-tab"):
+                with VerticalScroll():
+                    yield Static(id="hazard-panel")
+                    yield Static(id="counter-panel")
+                    yield Static("Forwarding source: ID = register file, MEM = EX/MEM, WB = MEM/WB or WB→ID.\nCounters count enabled cycles only and reset with the CPU.", classes="note")
             with TabPane("Registers", id="register-tab"):
                 yield Button("Decimal: unsigned (toggle)", id="decimal")
                 yield DataTable(id="registers", cursor_type="row", zebra_stripes=True)
             with TabPane("Program", id="program-tab"):
                 with VerticalScroll():
-                    yield Static("ADD only · max 64 words · no forwarding/stalls: schedule dependencies.\n"
-                                 "No HALT instruction, end detection or automatic pipeline drain.", classes="note")
+                    yield Static("RV64 subset · max 64 words · labels supported.\n"
+                                 "R: ADD SUB SLL SRL SRA SLT SLTU XOR OR AND\n"
+                                 "I: ADDI ANDI ORI XORI SLTI SLTIU SLLI SRLI SRAI · LUI\n"
+                                 "M: LB LH LW LBU LHU · SB SH SW\n"
+                                 "C: BEQ BNE JAL JALR · HALT (0x0000000b)\n"
+                                 "Example:  LW x1, 4(x2)   BEQ x1, x2, label   label:", classes="note")
                     yield TextArea(SAMPLE, id="editor", show_line_numbers=True, soft_wrap=False)
                     yield Static("Initial register values · x1..x31 = decimal / hex; empty = all zeros.\n"
                                  "Editing does nothing until confirmed. Unlisted registers reset to zero.", classes="note")
@@ -157,7 +170,9 @@ class DebugApp(App):
                          "Program-tab values default to x1=7, x2=5; nothing is applied by typing.\n"
                         "Uninitialized or old IMEM can execute; fetching wraps every 256 bytes.\n\n"
                         "[bold cyan]HONEST LIMITS[/]\n"
-                         "ADD ISA unchanged: initial values use debug command 06, not instructions.\n"
+                         "RV64 subset: 32 instructions + HALT (0x0000000b). Initial values use command 06.\n"
+                         "Instruction HALT drains the pipeline; UART pause (00) is resumable and distinct.\n"
+                         "Control/hazard and memory tabs need command 08; rebuild the bitstream first.\n"
                          "Initialization is allowed only after RESET and before any STEP/RUN.\n"
                          "HALT never reopens that window. Reset alone still clears every register.\n"
                          "DEMO startup seeds are synthetic; confirmed initial values also work on rebuilt RTL.\n"
@@ -182,6 +197,8 @@ class DebugApp(App):
             table.add_row(f"x{index:02}", "—", "—", "", key=str(index))
         listing = self.query_one("#listing", DataTable)
         listing.add_columns("Line", "Byte addr", "Word", "Assembly")
+        mem = self.query_one("#memory-table", DataTable)
+        mem.add_columns("Addr", "+0 +1 +2 +3 +4 +5 +6 +7", "ASCII")
         self.set_class(self.size.width < 120, "compact")
         self.event_log("DEMO: synthetic registers x1=7, x2=5; no hardware validation." if self.demo
                  else "FPGA disconnected. Connect sends no debug commands; use Pause / dump next.")
@@ -240,16 +257,17 @@ class DebugApp(App):
             values[4] += f"\nALU {snap.alu_wb:016X}\nrd x{snap.rd_wb}\nCommit enable: not exposed"
         for stage, value in zip(("IF", "ID", "EX", "MEM", "WB"), values):
             self.query_one(f"#{stage.lower()}", Static).update(Text(f"{stage} / {label}\n{value}"))
-        inspector = "ADD INSPECTOR / ID\nNo snapshot. Connect, then Pause / dump."
+        inspector = "ID INSPECTOR\nNo snapshot. Connect, then Pause / dump."
         if snap:
             word = snap.instruction
-            fields = decode(word)
-            decoded = f"ADD x{fields[0]}, x{fields[1]}, x{fields[2]}" if fields else "Not ADD (unsupported/inert word)"
-            inspector = (f"ADD INSPECTOR / ID · {label}\n{decoded}   raw 0x{word:08X}\n"
+            decoded = disassemble(word) or "unsupported/inert word"
+            inspector = (f"ID INSPECTOR · {label}\n{decoded}   raw 0x{word:08X}\n"
                          f"funct7  {word >> 25:07b}   rs2  {word >> 20 & 31:05b}   rs1  {word >> 15 & 31:05b}\n"
                          f"funct3  {word >> 12 & 7:03b}       rd   {word >> 7 & 31:05b}   opcode {word & 127:07b}\n"
-                         "Only ID instruction is exported; rd alone does not prove register write.")
+                         "Instruction HALT (0x0000000b) stops fetch and drains the pipeline.")
         self.query_one("#inspector", Static).update(Text(inspector))
+        self.render_memory()
+        self.render_control()
         table = self.query_one("#registers", DataTable)
         for index in range(32):
             value = snap.registers[index] if snap else None
@@ -259,6 +277,48 @@ class DebugApp(App):
                                                     style="bold #ffbd69" if changed else "#65e4eb"))
             table.update_cell(str(index), "dec", str(decimal) if decimal is not None else "—")
             table.update_cell(str(index), "delta", "*" if changed else "")
+
+    def render_memory(self) -> None:
+        table = self.query_one("#memory-table", DataTable)
+        table.clear()
+        data = self.telemetry.memory if self.telemetry else None
+        if data is None:
+            table.add_row("—", "No data memory snapshot", "Use Pause / dump or Step")
+            return
+        for base in range(0, 1024, 8):
+            chunk = data[base:base + 8]
+            hexes = " ".join(f"{b:02X}" for b in chunk)
+            ascii_ = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+            table.add_row(f"{base:04X}", hexes, ascii_)
+
+    def render_control(self) -> None:
+        t = self.telemetry
+        panel = self.query_one("#hazard-panel", Static)
+        counters = self.query_one("#counter-panel", Static)
+        if t is None:
+            panel.update("Control / hazards\nNo telemetry. Pause / dump or Step to refresh.")
+            counters.update("")
+            return
+        fwd = {0: "ID", 1: "MEM", 2: "WB"}
+
+        def yn(b):
+            return "1" if b else "0"
+
+        valid = "".join(yn(b) for b in t.valid)
+        state = ("RUNNING" if t.running else "HALTED" if t.halted else
+                 "DRAINING" if t.draining else "PAUSED")
+        panel.update(
+            f"Pipeline / hazards · {state}\n"
+            f"valid [ID EX MEM WB]: {valid}\n"
+            f"stall (load-use): {yn(t.stall)}   redirect (flush): {yn(t.redirect)}   misaligned: {yn(t.misaligned)}\n"
+            f"forward A: {fwd[t.forward_a]}   forward B: {fwd[t.forward_b]}   bypass A: {yn(t.bypass_a)}   bypass B: {yn(t.bypass_b)}\n"
+            f"EX ctrl: RegWrite {yn(t.reg_write_ex)}  MemWrite {yn(t.mem_write_ex)}  MemToReg {yn(t.mem_to_reg_ex)}  ALUSrc {yn(t.alu_src_ex)}  funct3 {t.mem_func_ex}\n"
+            f"jump: BEQ {yn(t.beq_ex)} BNE {yn(t.bne_ex)} JAL {yn(t.jal_ex)} JALR {yn(t.jalr_ex)}\n"
+            f"EX A {t.operand_a:016X}  B {t.operand_b:016X}  target {t.target_ex:016X}"
+        )
+        counters.update(
+            f"Counters (enabled cycles) · cycles {t.cycles}  stalls {t.stalls}  flushes {t.flushes}  forwards {t.forwards}"
+        )
 
     def ready(self, connected: bool = True) -> bool:
         return not self.busy and not self.quitting and len(self.screen_stack) == 1 and (self.connected or not connected)
@@ -278,10 +338,12 @@ class DebugApp(App):
                 await asyncio.to_thread(self.backend.close)
                 self.connected = False
                 self.snapshot = self.previous = None
+                self.telemetry = None
             elif operation == "connect":
                 await asyncio.to_thread(self.backend.connect)
                 self.connected = True
                 self.snapshot = self.previous = None
+                self.telemetry = None
                 self.steps = 0
                 self.stale = False
             else:
@@ -297,6 +359,12 @@ class DebugApp(App):
                     self.steps = 0
                 if operation == "run":
                     self.stale = True
+                # Refresh control/hazard and memory telemetry after any coherent snapshot.
+                if operation in ("step", "snapshot", "reset", "upload", "initialize"):
+                    try:
+                        self.telemetry = await asyncio.to_thread(self.backend.telemetry)
+                    except Exception:
+                        self.telemetry = None
             self.event_log(f"{operation.upper()} complete" + (" · no snapshot requested" if operation == "connect" else ""))
         except CommandRejected as error:
             self.stale = self.snapshot is not None

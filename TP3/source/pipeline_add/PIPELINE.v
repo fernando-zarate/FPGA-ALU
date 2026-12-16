@@ -37,7 +37,11 @@ module PIPELINE #(
     output wire [4:0]            o_rd_mem,         // rd en MEM
     output wire [DATA_WIDTH-1:0]  o_alu_res_wb,     // Resultado en WB
     output wire [4:0]            o_rd_wb,          // rd en WB
-    output wire                  o_halted         // HALT accepted and all slots empty
+    output wire                  o_halted,        // HALT accepted and all slots empty
+    output wire                  o_draining,
+    output wire [615:0]          o_telemetry,
+    input  wire [9:0]            debug_mem_addr,
+    output wire [7:0]            debug_mem_data
 );
 
     // --- Cables Internos de Interconexión ---
@@ -51,6 +55,7 @@ module PIPELINE #(
     wire [DATA_WIDTH-1:0]  rdata1_id, rdata2_id;
     wire [DATA_WIDTH-1:0]  rdata1_ex, rdata2_ex;
     wire [DATA_WIDTH-1:0]  operand1_ex, operand2_ex;
+    wire [1:0]            forward_a, forward_b;
     wire [4:0]            rd_ex;
     wire [DATA_WIDTH-1:0]  alu_res_ex;
     wire                  zero_ex, zero_mem;
@@ -98,11 +103,14 @@ module PIPELINE #(
     // Only registered state feeds completion. Older slots keep advancing on
     // RUN/STEP until the last retirement, with no extra step to signal HALT.
     assign o_halted = stop_requested && !(valid_id || valid_ex || valid_mem || valid_wb);
+    assign o_draining = stop_requested && !o_halted;
     wire advance = clk_en && !o_halted;
 
     // WB and ID/EX sample on the same edge, before the bank update is visible.
-    wire [DATA_WIDTH-1:0] operand1_id = writes_wb && rd_wb == rs1_id ? write_data_wb : rdata1_id;
-    wire [DATA_WIDTH-1:0] operand2_id = writes_wb && rd_wb == rs2_id ? write_data_wb : rdata2_id;
+    wire bypass_a = writes_wb && rd_wb == rs1_id;
+    wire bypass_b = writes_wb && rd_wb == rs2_id;
+    wire [DATA_WIDTH-1:0] operand1_id = bypass_a ? write_data_wb : rdata1_id;
+    wire [DATA_WIDTH-1:0] operand2_id = bypass_b ? write_data_wb : rdata2_id;
     assign write_data_wb = mem_to_reg_wb ? load_data_wb : alu_res_wb;
 
     // Conexión de puertos de monitoreo para DEBUG_UNIT
@@ -215,6 +223,7 @@ module PIPELINE #(
         .writes_mem(writes_mem), .mem_to_reg_mem(mem_to_reg_mem),
         .rd_mem(rd_mem), .alu_res_mem(alu_res_mem),
         .writes_wb(writes_wb), .rd_wb(rd_wb), .write_data_wb(write_data_wb),
+        .forward_a(forward_a), .forward_b(forward_b),
         .operand1_ex(operand1_ex), .operand2_ex(operand2_ex)
     );
 
@@ -254,7 +263,8 @@ module PIPELINE #(
     DATA_MEMORY #(.DATA_WIDTH(DATA_WIDTH), .BYTES(DMEM_BYTES)) u_dmem (
         .clk(clk), .write_en(advance && valid_mem && mem_write_mem && !reset),
         .address(alu_res_mem), .funct3(mem_func_mem),
-        .write_data(store_data_mem), .read_data(load_data_mem)
+        .write_data(store_data_mem), .read_data(load_data_mem),
+        .debug_addr(debug_mem_addr), .debug_data(debug_mem_data)
     );
 
     MEM_WB #(DATA_WIDTH, ADDR_WIDTH) u_reg_mem_wb (
@@ -267,4 +277,44 @@ module PIPELINE #(
         .mem_to_reg_in(mem_to_reg_mem), .mem_to_reg_out(mem_to_reg_wb)
     );
 
+    // Count enabled edges, not wall time or operands. WB -> ID only counts
+    // when the consumer will actually enter EX (not stalled or squashed).
+    wire wb_id_a = decode_valid && !stall_id && bypass_a;
+    wire wb_id_b = decode_valid && !stall_id && bypass_b;
+    reg [31:0] cycles, stalls, flushes, forwards;
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            cycles <= 0;
+            stalls <= 0;
+            flushes <= 0;
+            forwards <= 0;
+        end else if (advance) begin
+            cycles <= cycles + 1'b1;
+            if (stall_id) stalls <= stalls + 1'b1;
+            if (redirect_ex) flushes <= flushes + 1'b1;
+            if (forward_a != 0 || forward_b != 0 || wb_id_a || wb_id_b)
+                forwards <= forwards + 1'b1;
+        end
+    end
+
+    // CMD 08 v1, bytes 3..79 in wire order (MSB first). IF is a fetch
+    // candidate until HALT acceptance. A redirect flushes both younger slots.
+    // Controls describe the pending edge; qualify stage data with valid bits.
+    assign o_telemetry = {
+        3'b0, valid_wb, valid_mem, valid_ex, valid_id, !stop_requested, // 3
+        5'b0, misaligned_ex, redirect_ex, stall_id,                   // 4
+        2'b0, wb_id_b, wb_id_a, forward_b, forward_a,                 // 5
+        uses_rs2_ex, uses_rs1_ex, alu_src_ex, alu_func_ex, alu_op_ex, // 6
+        zero_ex, jalr_ex, jal_ex, bne_ex, beq_ex, mem_write_ex, mem_to_reg_ex, reg_write_ex,
+        5'b0, mem_func_ex,                                           // 8
+        2'b0, mem_func_mem, mem_write_mem, mem_to_reg_mem, reg_write_mem,
+        5'b0, writes_wb, mem_to_reg_wb, reg_write_wb,                 // 10
+        3'b0, rs1_ex, 3'b0, rs2_ex,                                  // 11..12
+        4'b0, uses_rs2_id, uses_rs1_id, halt_id, legal_id,            // 13
+        2'b0, alu_src_id, alu_func_id, alu_op_id,                     // 14
+        upper_id, jalr_id, jal_id, bne_id, beq_id, mem_write_id, mem_to_reg_id, reg_write_id,
+        cycles, stalls, flushes, forwards,                            // 16..31
+        target_ex, operand1_ex, operand2_ex, load_data_mem, write_data_wb, // 32..71
+        store_data_mem, instr_if                                     // 72..79
+    };
 endmodule

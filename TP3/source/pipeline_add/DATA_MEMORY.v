@@ -11,7 +11,9 @@ module DATA_MEMORY #(
     input  wire [DATA_WIDTH-1:0] address,
     input  wire [2:0]            funct3,
     input  wire [31:0]           write_data,
-    output reg  [DATA_WIDTH-1:0] read_data
+    output reg  [DATA_WIDTH-1:0] read_data,
+    input  wire [9:0]            debug_addr,
+    output wire [7:0]            debug_data
 );
     localparam ROWS = BYTES / 4;
     localparam ROW_BITS = ROWS > 1 ? $clog2(ROWS) : 1;
@@ -25,7 +27,13 @@ module DATA_MEMORY #(
     wire [ROW_BITS-1:0] next_row = row + 1'b1;
     wire [31:0] bank_read;
 
-    // Each bank has one asynchronous read and one synchronous write. Lanes
+    // Independent byte probe for the debugger's 1 KiB window. Never change
+    // the CPU's address or load result, even when paused on a pending store.
+    wire [ROW_BITS-1:0] debug_row = debug_addr >> 2;
+    wire [31:0] debug_word;
+    assign debug_data = debug_addr < BYTES ? debug_word[debug_addr[1:0]*8 +: 8] : 8'b0;
+
+    // Each bank has two asynchronous reads and one synchronous write. Lanes
     // before start_lane belong to the next row on an unaligned transfer.
     genvar lane;
     generate
@@ -44,6 +52,7 @@ module DATA_MEMORY #(
                     bytes[index] <= write_data[offset*8 +: 8];
             end
             assign bank_read[lane*8 +: 8] = bytes[index];
+            assign debug_word[lane*8 +: 8] = bytes[debug_row];
         end
     endgenerate
 
