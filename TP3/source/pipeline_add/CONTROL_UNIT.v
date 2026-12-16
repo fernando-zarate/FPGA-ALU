@@ -2,23 +2,31 @@
 
 module CONTROL_UNIT (
     input  wire [31:0] instruction,
-    output reg  [1:0]  ALUOp,
-    output reg         RegWrite,
-    output reg         ALUSrc,
-    output reg         MemtoReg
+    output wire [1:0]  ALUOp,
+    output wire        RegWrite,
+    output wire        ALUSrc,
+    output wire        MemtoReg,
+    output wire [2:0]  alu_func,
+    output wire        legal,
+    output wire        upper,
+    output wire        uses_rs1,
+    output wire        uses_rs2
 );
-    always @(*) begin
-        ALUOp    = 2'b00;
-        RegWrite = 1'b0;
-        ALUSrc   = 1'b0;
-        MemtoReg = 1'b0;
-        // RISC-V ADD only: opcode, funct3 and funct7 must all match.
-        case ({instruction[31:25], instruction[14:12], instruction[6:0]})
-            17'b0000000_000_0110011: begin
-                ALUOp    = 2'b10;
-                RegWrite = 1'b1;
-            end
-            default: begin end // Unsupported instructions and bubbles are inert.
-        endcase
-    end
+    wire is_r   = instruction[6:0] == 7'b0110011;
+    wire is_i   = instruction[6:0] == 7'b0010011;
+    wire is_lui = instruction[6:0] == 7'b0110111;
+
+    ALU_CONTROL u_alu_control (
+        .is_r(is_r), .is_i(is_i), .is_lui(is_lui),
+        .funct7(instruction[31:25]), .funct3(instruction[14:12]),
+        .ALUOp(ALUOp), .alu_func(alu_func)
+    );
+
+    assign legal    = ALUOp[1];
+    assign RegWrite = legal;
+    assign ALUSrc   = legal && (is_i || is_lui);
+    assign MemtoReg = 1'b0;
+    assign upper    = legal && is_lui;
+    assign uses_rs1 = legal && (is_r || is_i);
+    assign uses_rs2 = legal && is_r;
 endmodule

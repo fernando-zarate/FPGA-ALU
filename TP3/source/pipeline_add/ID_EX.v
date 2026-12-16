@@ -7,6 +7,14 @@ module ID_EX #(
     input  wire                  clk,
     input  wire                  reset,
     input  wire                  clk_en,
+    input  wire                  valid_in,
+    output reg                   valid_out,
+    input  wire [4:0]            rs1_in, rs2_in,
+    output reg  [4:0]            rs1_out, rs2_out,
+    input  wire                  uses_rs1_in, uses_rs2_in,
+    output reg                   uses_rs1_out, uses_rs2_out,
+    input  wire [2:0]            alu_func_in,
+    output reg  [2:0]            alu_func_out,
     input  wire [DATA_WIDTH-1:0] read_data1_in, // Operando A leído de rs1
     input  wire [DATA_WIDTH-1:0] read_data2_in, // Operando B leído de rs2
     input  wire [4:0]            rd_in,         // Registro destino rd (bits [11:7])
@@ -28,6 +36,12 @@ module ID_EX #(
 );
     always @(posedge clk or posedge reset) begin
         if (reset) begin
+            valid_out      <= 1'b0;
+            rs1_out        <= 5'b0;
+            rs2_out        <= 5'b0;
+            uses_rs1_out   <= 1'b0;
+            uses_rs2_out   <= 1'b0;
+            alu_func_out   <= 3'b0;
             read_data1_out <= {DATA_WIDTH{1'b0}};
             read_data2_out <= {DATA_WIDTH{1'b0}};
             rd_out         <= 5'b0;
@@ -38,17 +52,21 @@ module ID_EX #(
             reg_write_out  <= 1'b0;
             mem_to_reg_out <= 1'b0;
         end else if (clk_en) begin
+            valid_out      <= valid_in;
+            rs1_out        <= rs1_in;
+            rs2_out        <= rs2_in;
+            uses_rs1_out   <= valid_in && uses_rs1_in;
+            uses_rs2_out   <= valid_in && uses_rs2_in;
+            alu_func_out   <= alu_func_in;
             read_data1_out <= read_data1_in;
             read_data2_out <= read_data2_in;
             rd_out         <= rd_in;
             pc_out         <= pc_in;
             immediate_out  <= immediate_in;
-            alu_op_out     <= alu_op_in;
-            alu_src_out    <= alu_src_in;
-            reg_write_out  <= reg_write_in;
-            mem_to_reg_out <= mem_to_reg_in;
+            alu_op_out     <= valid_in ? alu_op_in : 2'b00;
+            alu_src_out    <= valid_in && alu_src_in;
+            reg_write_out  <= valid_in && reg_write_in;
+            mem_to_reg_out <= valid_in && mem_to_reg_in;
         end
     end
 endmodule
-
-// solamente un pasamanos de los datos que salen de REGISTER.v

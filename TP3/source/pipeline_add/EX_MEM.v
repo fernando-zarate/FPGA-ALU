@@ -7,6 +7,8 @@ module EX_MEM #(
     input  wire                  clk,
     input  wire                  reset,
     input  wire                  clk_en,
+    input  wire                  valid_in,
+    output reg                   valid_out,
     input  wire                  zero_in,
     input  wire [DATA_WIDTH-1:0] alu_result_in, // Resultado calculado por la ALU
     input  wire [4:0]            rd_in,         // Registro destino rd
@@ -22,6 +24,7 @@ module EX_MEM #(
 );
     always @(posedge clk or posedge reset) begin
         if (reset) begin
+            valid_out      <= 1'b0;
             zero_out       <= 1'b0;
             alu_result_out <= {DATA_WIDTH{1'b0}};
             rd_out         <= 5'b0;
@@ -29,6 +32,7 @@ module EX_MEM #(
             reg_write_out  <= 1'b0;
             mem_to_reg_out <= 1'b0;
         end else if (clk_en) begin
+            valid_out      <= valid_in;
             zero_out       <= zero_in;
             alu_result_out <= alu_result_in;
             rd_out         <= rd_in;

@@ -53,15 +53,36 @@ module PIPELINE #(
     wire [4:0]            rd_wb;
     wire [ADDR_WIDTH-1:0]  pc_id, pc_ex, pc_mem, pc_wb;
     wire [1:0]            alu_op_id, alu_op_ex;
+    wire [2:0]            alu_func_id, alu_func_ex;
+    wire                  legal_id, valid_id, valid_ex, valid_mem, valid_wb;
+    wire                  upper_id, uses_rs1_id, uses_rs2_id, uses_rs1_ex, uses_rs2_ex;
+    wire [4:0]            rs1_ex, rs2_ex;
     wire                  alu_src_id, alu_src_ex;
     wire                  reg_write_id, reg_write_ex, reg_write_mem, reg_write_wb;
     wire                  mem_to_reg_id, mem_to_reg_ex, mem_to_reg_mem, mem_to_reg_wb;
     wire [DATA_WIDTH-1:0]  immediate_id, immediate_ex, alu_operand_b, write_data_wb;
 
-    // I-type immediate is only a mux input; no immediate instruction is enabled.
-    assign immediate_id = {{(DATA_WIDTH-12){instr_id[31]}}, instr_id[31:20]};
+    // Unused fields read x0. LUI thus adds its immediate to zero, and no
+    // immediate bits can match a pending nonzero destination.
+    wire [4:0] rs1_id = uses_rs1_id ? instr_id[19:15] : 5'd0;
+    wire [4:0] rs2_id = uses_rs2_id ? instr_id[24:20] : 5'd0;
+    wire writes_ex  = valid_ex  && reg_write_ex  && rd_ex  != 0;
+    wire writes_mem = valid_mem && reg_write_mem && rd_mem != 0;
+    wire writes_wb  = valid_wb  && reg_write_wb  && rd_wb  != 0;
+
+    // Wait for both sources to reach WB. Only the front end holds; the
+    // producer keeps advancing while ID/EX receives an invalid slot.
+    wire stall_id = valid_id &&
+        ((writes_ex  && (rd_ex  == rs1_id || rd_ex  == rs2_id)) ||
+         (writes_mem && (rd_mem == rs1_id || rd_mem == rs2_id)));
+    wire fetch_en = clk_en && !stall_id;
+    wire issue_id = valid_id && legal_id && !stall_id;
+
+    // WB and ID/EX sample on the same edge, before the bank update is visible.
+    wire [DATA_WIDTH-1:0] operand1_id = writes_wb && rd_wb == rs1_id ? write_data_wb : rdata1_id;
+    wire [DATA_WIDTH-1:0] operand2_id = writes_wb && rd_wb == rs2_id ? write_data_wb : rdata2_id;
     assign alu_operand_b = alu_src_ex ? immediate_ex : rdata2_ex;
-    // No data memory in this ADD-only pipeline; MemtoReg never selects this input.
+    // Data memory is not connected yet.
     assign write_data_wb = mem_to_reg_wb ? {DATA_WIDTH{1'b0}} : alu_res_wb;
 
     // Conexión de puertos de monitoreo para DEBUG_UNIT
@@ -83,7 +104,7 @@ module PIPELINE #(
     // ETAPA 1: IF
     // -------------------------------------------------------------
     PC #(ADDR_WIDTH) u_pc (
-        .clk(clk), .reset(reset), .clk_en(clk_en), .pc_in(pc_next), .pc_out(pc_curr)
+        .clk(clk), .reset(reset), .clk_en(fetch_en), .pc_in(pc_next), .pc_out(pc_curr)
     );
 
     ADDER_PC #(ADDR_WIDTH) u_adder_pc (
@@ -97,7 +118,8 @@ module PIPELINE #(
     );
 
     IF_ID #(INSTR_WIDTH, ADDR_WIDTH) u_reg_if_id (
-        .clk(clk), .reset(reset), .clk_en(clk_en),
+        .clk(clk), .reset(reset), .clk_en(fetch_en),
+        .valid_in(1'b1), .valid_out(valid_id),
         .instr_in(instr_if), .pc_in(pc_curr),
         .instr_out(instr_id), .pc_out(pc_id)
     );
@@ -107,15 +129,21 @@ module PIPELINE #(
     // -------------------------------------------------------------
     CONTROL_UNIT u_control (
         .instruction(instr_id), .ALUOp(alu_op_id), .RegWrite(reg_write_id),
-        .ALUSrc(alu_src_id), .MemtoReg(mem_to_reg_id)
+        .ALUSrc(alu_src_id), .MemtoReg(mem_to_reg_id),
+        .alu_func(alu_func_id), .upper(upper_id), .legal(legal_id),
+        .uses_rs1(uses_rs1_id), .uses_rs2(uses_rs2_id)
+    );
+
+    IMM_GEN #(DATA_WIDTH) u_imm_gen (
+        .instruction(instr_id), .upper(upper_id), .immediate(immediate_id)
     );
 
     REGISTER #(DATA_WIDTH) u_regfile (
         .clk            (clk),
         .reset          (reset),
-        .reg_write      (reg_write_wb && clk_en), // Commit only on enabled steps
-        .read_reg1      (instr_id[19:15]),    // Extrae rs1
-        .read_reg2      (instr_id[24:20]),    // Extrae rs2
+        .reg_write      (writes_wb && clk_en),
+        .read_reg1      (rs1_id),
+        .read_reg2      (rs2_id),
         .write_reg      (rd_wb),              // rd que regresa desde WB
         .write_data     (write_data_wb),      // Selected WB result
         .debug_we       (debug_reg_we && !clk_en), // Depuración solo con CPU pausada
@@ -129,7 +157,12 @@ module PIPELINE #(
 
     ID_EX #(DATA_WIDTH, ADDR_WIDTH) u_reg_id_ex (
         .clk(clk), .reset(reset), .clk_en(clk_en),
-        .read_data1_in(rdata1_id), .read_data2_in(rdata2_id),
+        .valid_in(issue_id), .valid_out(valid_ex),
+        .rs1_in(rs1_id), .rs1_out(rs1_ex), .rs2_in(rs2_id), .rs2_out(rs2_ex),
+        .uses_rs1_in(uses_rs1_id), .uses_rs1_out(uses_rs1_ex),
+        .uses_rs2_in(uses_rs2_id), .uses_rs2_out(uses_rs2_ex),
+        .alu_func_in(alu_func_id), .alu_func_out(alu_func_ex),
+        .read_data1_in(operand1_id), .read_data2_in(operand2_id),
         .rd_in(instr_id[11:7]), .pc_in(pc_id),
         .read_data1_out(rdata1_ex), .read_data2_out(rdata2_ex),
         .rd_out(rd_ex), .pc_out(pc_ex),
@@ -144,12 +177,13 @@ module PIPELINE #(
     // ETAPA 3: EX
     // -------------------------------------------------------------
     ALU #(DATA_WIDTH) u_alu (
-        .a(rdata1_ex), .b(alu_operand_b), .alu_op(alu_op_ex),
+        .a(rdata1_ex), .b(alu_operand_b), .alu_op(alu_op_ex), .alu_func(alu_func_ex),
         .alu_result(alu_res_ex), .zero(zero_ex)
     );
 
     EX_MEM #(DATA_WIDTH, ADDR_WIDTH) u_reg_ex_mem (
         .clk(clk), .reset(reset), .clk_en(clk_en),
+        .valid_in(valid_ex), .valid_out(valid_mem),
         .zero_in(zero_ex), .alu_result_in(alu_res_ex),
         .rd_in(rd_ex), .pc_in(pc_ex),
         .zero_out(zero_mem), .alu_result_out(alu_res_mem),
@@ -159,10 +193,11 @@ module PIPELINE #(
     );
 
     // -------------------------------------------------------------
-    // ETAPA 4: MEM (Paso directo para ADD)
+    // ETAPA 4: MEM (Paso directo para operaciones de ALU)
     // -------------------------------------------------------------
     MEM_WB #(DATA_WIDTH, ADDR_WIDTH) u_reg_mem_wb (
         .clk(clk), .reset(reset), .clk_en(clk_en),
+        .valid_in(valid_mem), .valid_out(valid_wb),
         .alu_result_in(alu_res_mem), .rd_in(rd_mem), .pc_in(pc_mem),
         .alu_result_out(alu_res_wb), .rd_out(rd_wb), .pc_out(pc_wb),
         .reg_write_in(reg_write_mem), .reg_write_out(reg_write_wb),

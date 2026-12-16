@@ -7,6 +7,8 @@ module MEM_WB #(
     input  wire                  clk,
     input  wire                  reset,
     input  wire                  clk_en,
+    input  wire                  valid_in,
+    output reg                   valid_out,
     input  wire [DATA_WIDTH-1:0] alu_result_in, // Resultado proveniente de EX/MEM
     input  wire [4:0]            rd_in,         // Registro destino rd
     input  wire [ADDR_WIDTH-1:0]  pc_in,         // PC proveniente de MEM
@@ -20,12 +22,14 @@ module MEM_WB #(
 );
     always @(posedge clk or posedge reset) begin
         if (reset) begin
+            valid_out      <= 1'b0;
             alu_result_out <= {DATA_WIDTH{1'b0}};
             rd_out         <= 5'b0;
             pc_out         <= {ADDR_WIDTH{1'b0}};
             reg_write_out  <= 1'b0;
             mem_to_reg_out <= 1'b0;
         end else if (clk_en) begin
+            valid_out      <= valid_in;
             alu_result_out <= alu_result_in;
             rd_out         <= rd_in;
             pc_out         <= pc_in;
