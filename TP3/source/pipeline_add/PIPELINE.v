@@ -44,6 +44,7 @@ module PIPELINE #(
     wire [INSTR_WIDTH-1:0] instr_id;
     wire [DATA_WIDTH-1:0]  rdata1_id, rdata2_id;
     wire [DATA_WIDTH-1:0]  rdata1_ex, rdata2_ex;
+    wire [DATA_WIDTH-1:0]  operand1_ex, operand2_ex;
     wire [4:0]            rd_ex;
     wire [DATA_WIDTH-1:0]  alu_res_ex;
     wire                  zero_ex, zero_mem;
@@ -66,22 +67,12 @@ module PIPELINE #(
     // immediate bits can match a pending nonzero destination.
     wire [4:0] rs1_id = uses_rs1_id ? instr_id[19:15] : 5'd0;
     wire [4:0] rs2_id = uses_rs2_id ? instr_id[24:20] : 5'd0;
-    wire writes_ex  = valid_ex  && reg_write_ex  && rd_ex  != 0;
     wire writes_mem = valid_mem && reg_write_mem && rd_mem != 0;
     wire writes_wb  = valid_wb  && reg_write_wb  && rd_wb  != 0;
-
-    // Wait for both sources to reach WB. Only the front end holds; the
-    // producer keeps advancing while ID/EX receives an invalid slot.
-    wire stall_id = valid_id &&
-        ((writes_ex  && (rd_ex  == rs1_id || rd_ex  == rs2_id)) ||
-         (writes_mem && (rd_mem == rs1_id || rd_mem == rs2_id)));
-    wire fetch_en = clk_en && !stall_id;
-    wire issue_id = valid_id && legal_id && !stall_id;
 
     // WB and ID/EX sample on the same edge, before the bank update is visible.
     wire [DATA_WIDTH-1:0] operand1_id = writes_wb && rd_wb == rs1_id ? write_data_wb : rdata1_id;
     wire [DATA_WIDTH-1:0] operand2_id = writes_wb && rd_wb == rs2_id ? write_data_wb : rdata2_id;
-    assign alu_operand_b = alu_src_ex ? immediate_ex : rdata2_ex;
     // Data memory is not connected yet.
     assign write_data_wb = mem_to_reg_wb ? {DATA_WIDTH{1'b0}} : alu_res_wb;
 
@@ -104,7 +95,7 @@ module PIPELINE #(
     // ETAPA 1: IF
     // -------------------------------------------------------------
     PC #(ADDR_WIDTH) u_pc (
-        .clk(clk), .reset(reset), .clk_en(fetch_en), .pc_in(pc_next), .pc_out(pc_curr)
+        .clk(clk), .reset(reset), .clk_en(clk_en), .pc_in(pc_next), .pc_out(pc_curr)
     );
 
     ADDER_PC #(ADDR_WIDTH) u_adder_pc (
@@ -118,7 +109,7 @@ module PIPELINE #(
     );
 
     IF_ID #(INSTR_WIDTH, ADDR_WIDTH) u_reg_if_id (
-        .clk(clk), .reset(reset), .clk_en(fetch_en),
+        .clk(clk), .reset(reset), .clk_en(clk_en),
         .valid_in(1'b1), .valid_out(valid_id),
         .instr_in(instr_if), .pc_in(pc_curr),
         .instr_out(instr_id), .pc_out(pc_id)
@@ -157,7 +148,7 @@ module PIPELINE #(
 
     ID_EX #(DATA_WIDTH, ADDR_WIDTH) u_reg_id_ex (
         .clk(clk), .reset(reset), .clk_en(clk_en),
-        .valid_in(issue_id), .valid_out(valid_ex),
+        .valid_in(valid_id && legal_id), .valid_out(valid_ex),
         .rs1_in(rs1_id), .rs1_out(rs1_ex), .rs2_in(rs2_id), .rs2_out(rs2_ex),
         .uses_rs1_in(uses_rs1_id), .uses_rs1_out(uses_rs1_ex),
         .uses_rs2_in(uses_rs2_id), .uses_rs2_out(uses_rs2_ex),
@@ -176,8 +167,19 @@ module PIPELINE #(
     // -------------------------------------------------------------
     // ETAPA 3: EX
     // -------------------------------------------------------------
+    FORWARDING_UNIT #(DATA_WIDTH) u_forwarding (
+        .valid_ex(valid_ex), .uses_rs1_ex(uses_rs1_ex), .uses_rs2_ex(uses_rs2_ex),
+        .rs1_ex(rs1_ex), .rs2_ex(rs2_ex), .rdata1_ex(rdata1_ex), .rdata2_ex(rdata2_ex),
+        .writes_mem(writes_mem), .mem_to_reg_mem(mem_to_reg_mem),
+        .rd_mem(rd_mem), .alu_res_mem(alu_res_mem),
+        .writes_wb(writes_wb), .rd_wb(rd_wb), .write_data_wb(write_data_wb),
+        .operand1_ex(operand1_ex), .operand2_ex(operand2_ex)
+    );
+
+    assign alu_operand_b = alu_src_ex ? immediate_ex : operand2_ex;
+
     ALU #(DATA_WIDTH) u_alu (
-        .a(rdata1_ex), .b(alu_operand_b), .alu_op(alu_op_ex), .alu_func(alu_func_ex),
+        .a(operand1_ex), .b(alu_operand_b), .alu_op(alu_op_ex), .alu_func(alu_func_ex),
         .alu_result(alu_res_ex), .zero(zero_ex)
     );
 
