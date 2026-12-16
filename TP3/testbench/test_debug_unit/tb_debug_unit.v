@@ -67,6 +67,8 @@ module tb_debug_unit;
         .o_tx_wr(tx_wr),
         .o_pipeline_reset(pipeline_reset),
         .o_pipeline_clk_en(pipeline_clk_en),
+        .i_pipeline_halted(1'b0),
+        .i_pipeline_draining(1'b0), .i_telemetry(616'b0), .i_debug_mem_data(8'b0),
         .o_imem_we(imem_we),
         .o_imem_addr(imem_addr),
         .o_imem_data(imem_data),
