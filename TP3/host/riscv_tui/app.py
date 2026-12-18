@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from pathlib import Path
 
 from rich.text import Text
 from textual import events
@@ -9,7 +10,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, RichLog, Static, TabbedContent, TabPane, TextArea
+from textual.widgets import Button, DataTable, DirectoryTree, Footer, RichLog, Static, TabbedContent, TabPane, TextArea
 
 from .assembler import assemble, disassemble
 from .backend import Demo, SAMPLE
@@ -50,6 +51,46 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class ProgramPicker(ModalScreen[Path | None]):
+    """Choose an assembly source file from the project programs directory."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    ProgramPicker { align: center middle; background: #000000 65%; }
+    ProgramPicker > Vertical { width: 76; height: 80%; max-width: 95%;
+        border: thick #258995; background: #142330; padding: 1 2; }
+    ProgramPicker Static { height: auto; margin-bottom: 1; }
+    ProgramPicker DirectoryTree { height: 1fr; border: round #34516a; }
+    ProgramPicker Horizontal { height: 3; align-horizontal: right; }
+    ProgramPicker Button { margin-left: 1; }
+    """
+
+    def __init__(self, programs_dir: Path):
+        super().__init__()
+        self.programs_dir = programs_dir
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(f"Select an .asm program from {self.programs_dir}")
+            yield DirectoryTree(str(self.programs_dir), id="program-tree")
+            with Horizontal():
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#program-tree", DirectoryTree).focus()
+
+    def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
+        event.stop()
+        path = Path(str(event.path))
+        if path.suffix.lower() != ".asm":
+            self.notify("Select an .asm file", severity="warning")
+            return
+        self.dismiss(path)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class DebugApp(App):
     TITLE = "TP3 / RV64 LAB"
     ENABLE_COMMAND_PALETTE = False
@@ -68,7 +109,10 @@ class DebugApp(App):
     .note { height: auto; color: #91a6b9; padding: 0 1; margin: 1 0; }
     #registers { height: 1fr; }
     #decimal { height: 3; width: 34; }
-    #editor { height: 10; border: round #258995; }
+     #editor { height: 10; border: round #258995; }
+    #program-file-actions { height: 3; }
+    #program-file-actions Button { width: 1fr; }
+    #selected-program { height: 1; color: #91a6b9; padding: 0 1; }
     #initial-values { height: 6; border: round #c59350; }
     #listing { height: 10; }
     #program-actions, #initial-actions { height: 3; }
@@ -142,8 +186,11 @@ class DebugApp(App):
                                  "R: ADD SUB SLL SRL SRA SLT SLTU XOR OR AND\n"
                                  "I: ADDI ANDI ORI XORI SLTI SLTIU SLLI SRLI SRAI · LUI\n"
                                  "M: LB LH LW LBU LHU · SB SH SW\n"
-                                 "C: BEQ BNE JAL JALR · HALT (0x0000000b)\n"
-                                 "Example:  LW x1, 4(x2)   BEQ x1, x2, label   label:", classes="note")
+                                  "C: BEQ BNE JAL JALR · HALT (0x0000000b)\n"
+                                  "Example:  LW x1, 4(x2)   BEQ x1, x2, label   label:", classes="note")
+                    with Horizontal(id="program-file-actions"):
+                        yield Button("Select File", id="select-program", variant="primary")
+                        yield Static("No file selected · choose from programs/ or edit the source below.", id="selected-program")
                     yield TextArea(SAMPLE, id="editor", show_line_numbers=True, soft_wrap=False)
                     yield Static("Initial register values · x1..x31 = decimal / hex; empty = all zeros.\n"
                                  "Editing does nothing until confirmed. Unlisted registers reset to zero.", classes="note")
@@ -426,6 +473,34 @@ class DebugApp(App):
         if len(self.screen_stack) == 1:
             self.preview()
 
+    def action_select_program(self) -> None:
+        if len(self.screen_stack) != 1:
+            return
+        programs_dir = Path(__file__).resolve().parents[2] / "programs"
+        if not programs_dir.is_dir():
+            self.event_log(f"PROGRAM DIRECTORY NOT FOUND: {programs_dir}")
+            return
+        self.push_screen(ProgramPicker(programs_dir), self.load_selected_program)
+
+    def load_selected_program(self, path: Path | None) -> None:
+        if path is None:
+            return
+        programs_dir = (Path(__file__).resolve().parents[2] / "programs").resolve()
+        try:
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(programs_dir)
+            if resolved.suffix.lower() != ".asm" or not resolved.is_file():
+                raise ValueError("Select a regular .asm file inside programs/")
+            source = resolved.read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError) as error:
+            self.event_log(f"PROGRAM LOAD ERROR: {error}")
+            return
+        self.query_one("#editor", TextArea).text = source
+        self.query_one("#selected-program", Static).update(resolved.relative_to(programs_dir).as_posix())
+        self.query_one("#listing", DataTable).clear()
+        self.event_log(f"LOADED SOURCE {resolved.relative_to(programs_dir).as_posix()} · editor only; preview/upload separately")
+        self.query_one("#editor", TextArea).focus()
+
     def action_upload(self) -> None:
         if not self.ready() or self.backend.running:
             return
@@ -466,7 +541,8 @@ class DebugApp(App):
             event.button.label = f"Decimal: {'signed' if self.signed else 'unsigned'} (toggle)"
             self.render_snapshot()
         elif name:
-            action = getattr(self, f"action_{name}", None)
+            action_name = "select_program" if name == "select-program" else name
+            action = getattr(self, f"action_{action_name}", None)
             if action:
                 action()
 
