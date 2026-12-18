@@ -11,6 +11,26 @@ pip install -e .
 python3 -m riscv_tui --port /dev/ttyUSB1 --allow-hardware-upload
 ```
 
+## Ejecutar con `riscv.sh`
+
+Desde la carpeta `TP3`, ejecuta:
+
+```sh
+./riscv.sh
+```
+El script comprueba que python3 esté disponible y crea `host/.venv` si todavía no existe. Luego activa ese entorno virtual, verifica si el paquete tp3-riscv-tui ya está instalado y, si no lo está, lo instala desde host/.
+Luego inicia la TUI usando el puerto serie `/dev/ttyUSB1`.
+
+> [!Note] 
+> Si el paquete ya está instalado, el script saltea la instalación. 
+> Si posteriormente cambias el código o las dependencias, hay que actualizarlo manualmente:
+
+```sh
+cd host
+source .venv/bin/activate
+python -m pip install -e .
+```
+
 ## interactuar con la TUI 
 
 primero es necesario conectar la placa, apretar el boton de Connect o F9.
