@@ -382,12 +382,11 @@ class DebugApp(App):
         finally:
             self.busy = False
             self.render_state()
-            if self._closing:
-                return
-            if operation == "quit":
-                self.exit()
-            elif self.quitting:
-                self.start("quit")
+            if not self._closing:
+                if operation == "quit":
+                    self.exit()
+                elif self.quitting:
+                    self.start("quit")
 
     def action_connect(self) -> None:
         if self.ready(False):

@@ -114,7 +114,10 @@ def parse_telemetry(frame: bytes) -> Telemetry:
     if len(frame) != 1105 or frame[0] != 0xD8 or frame[1] != 0x01 or frame[-1] != 0xFF:
         raise ProtocolError("Invalid telemetry frame: expected 1105 bytes with D8/01/FF markers")
     flags = frame[2]
-    t = frame[3:80]  # 77 telemetry bytes, MSB-first, mirrors PIPELINE o_telemetry
+    # PIPELINE emits 616 bits as 77 bytes in concatenation order. Multi-byte
+    # values are big-endian on the wire. Keep these offsets aligned with the
+    # byte map in PIPELINE.v (CMD 08 v1).
+    t = frame[3:80]
 
     def u32(off):
         return int.from_bytes(t[off:off + 4], "big")
@@ -124,7 +127,7 @@ def parse_telemetry(frame: bytes) -> Telemetry:
 
     return Telemetry(
         running=bool(flags & 1), draining=bool(flags & 2), halted=bool(flags & 4),
-        valid=(bool(t[0] & 0x02), bool(t[0] & 0x04), bool(t[0] & 0x08), bool(t[0] & 0x10)),
+        valid=(bool(t[0] & 0x10), bool(t[0] & 0x08), bool(t[0] & 0x04), bool(t[0] & 0x02)),
         stall=bool(t[1] & 1), redirect=bool(t[1] & 2), misaligned=bool(t[1] & 4),
         forward_a=t[2] & 3, forward_b=(t[2] >> 2) & 3,
         bypass_a=bool(t[2] & 0x10), bypass_b=bool(t[2] & 0x20),
@@ -133,9 +136,9 @@ def parse_telemetry(frame: bytes) -> Telemetry:
         reg_write_ex=bool(t[4] & 1), mem_to_reg_ex=bool(t[4] & 2), mem_write_ex=bool(t[4] & 4),
         mem_func_ex=t[5] & 7,
         beq_ex=bool(t[4] & 8), bne_ex=bool(t[4] & 0x10), jal_ex=bool(t[4] & 0x20), jalr_ex=bool(t[4] & 0x40),
-        target_ex=u64(29), operand_a=u64(37), operand_b=u64(45),
-        load_data=u64(53), write_data=u64(61), store_data=u32(69),
-        cycles=u32(13), stalls=u32(17), flushes=u32(21), forwards=u32(25),
+        target_ex=u64(28), operand_a=u64(36), operand_b=u64(44),
+        load_data=u64(52), write_data=u64(60), store_data=u32(68),
+        cycles=u32(12), stalls=u32(16), flushes=u32(20), forwards=u32(24),
         memory=bytes(frame[80:1104]),
     )
 
