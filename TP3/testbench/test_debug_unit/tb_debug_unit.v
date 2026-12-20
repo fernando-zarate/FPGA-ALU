@@ -45,6 +45,9 @@ module tb_debug_unit;
     reg  [4:0]            rd_mem;
     reg  [DATA_WIDTH-1:0] alu_res_wb;
     reg  [4:0]            rd_wb;
+    reg                    imem_write_seen = 0;
+    reg  [ADDR_WIDTH-1:0]  imem_addr_seen;
+    reg  [INSTR_WIDTH-1:0] imem_data_seen;
 
     // Interfaz de Registros
     wire [4:0]            debug_reg_addr;
@@ -92,6 +95,20 @@ module tb_debug_unit;
     // Generación de reloj (100 MHz)
     always #5 clk = ~clk;
 
+    // Capture registered, one-cycle output pulses at the clock edge where
+    // they are asserted; checking them many nanoseconds later misses the pulse.
+    always @(posedge clk) begin
+        if (reset) begin
+            imem_write_seen <= 1'b0;
+        end else begin
+            if (imem_we) begin
+                imem_write_seen <= 1'b1;
+                imem_addr_seen <= imem_addr;
+                imem_data_seen <= imem_data;
+            end
+        end
+    end
+
     // Tarea auxiliar para enviar un byte a la DEBUG_UNIT simulando el buffer RX
     task send_cmd_byte;
         input [7:0] byte_val;
@@ -105,6 +122,11 @@ module tb_debug_unit;
             rx_data  = 8'h00;
         end
     endtask
+
+    initial begin
+        #1000000;
+        $fatal(1, "Watchdog: timeout en test DEBUG_UNIT");
+    end
 
     initial begin
         clk            = 0;
@@ -142,6 +164,8 @@ module tb_debug_unit;
         send_cmd_byte(8'h01);
         wait (tx_wr == 1'b1);
         $display("ACK recibido de TX: 0x%h (Esperado: 0x01)", tx_data);
+        if (tx_data !== 8'h01) $fatal(1, "RESET ACK incorrecto: %h", tx_data);
+        @(negedge clk);
 
         // --------------------------------------------------------------------
         // PRUEBA 2: Comando CMD_WRITE_IMEM (0x02 + Dir + 4 Bytes de Instrucción)
@@ -154,12 +178,14 @@ module tb_debug_unit;
         send_cmd_byte(8'h81); // Byte 1
         send_cmd_byte(8'hB3); // Byte 0
 
-        #20;
-        if (imem_we && imem_addr == 64'd4 && imem_data == 32'h002081B3) begin
-            $display(">>> Escritura en IMEM Verificada Correctamente: Addr=%d, Data=0x%h", imem_addr, imem_data);
-        end else begin
-            $display(">>> ERROR en Escritura en IMEM <<<");
-        end
+        wait (imem_write_seen);
+        if (imem_addr_seen !== 64'd4 || imem_data_seen !== 32'h002081B3)
+            $fatal(1, "Error en escritura IMEM: addr=%h data=%h", imem_addr_seen, imem_data_seen);
+        $display(">>> Escritura en IMEM verificada: Addr=%d, Data=0x%h",
+                 imem_addr_seen, imem_data_seen);
+        wait (tx_wr == 1'b1);
+        if (tx_data !== 8'hAA) $fatal(1, "WRITE_IMEM ACK incorrecto: %h", tx_data);
+        @(negedge clk);
 
         // --------------------------------------------------------------------
         // PRUEBA 3: Comando CMD_STEP (0x03)
@@ -179,6 +205,7 @@ module tb_debug_unit;
         // Capturar primer byte del DUMP (Header 0xDD)
         wait (tx_wr == 1'b1);
         $display("DUMP Header recibido: 0x%h (Esperado: 0xDD)", tx_data);
+        if (tx_data !== 8'hDD) $fatal(1, "DUMP header incorrecto: %h", tx_data);
 
         $display(">>> TEST DEBUG_UNIT COMPLETADO EXITOSAMENTE <<<");
         // En el Multiplexor de armado (debug_unit.v) está el Header 0xDD
