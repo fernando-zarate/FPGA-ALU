@@ -9,6 +9,8 @@ module IF_ID #(
     input  wire                   clk,
     input  wire                   reset,
     input  wire                   clk_en,
+    input  wire                   valid_in,
+    output reg                    valid_out,
     input  wire [INSTR_WIDTH-1:0] instr_in, // Instrucción leída de la IMEM
     input  wire [ADDR_WIDTH-1:0]  pc_in,     // PC actual de la etapa IF
     output reg  [INSTR_WIDTH-1:0] instr_out,// Instrucción hacia la etapa ID
@@ -16,11 +18,13 @@ module IF_ID #(
 );
     always @(posedge clk or posedge reset) begin
         if (reset) begin
+            valid_out <= 1'b0;
             instr_out <= {INSTR_WIDTH{1'b0}};
             pc_out    <= {ADDR_WIDTH{1'b0}};
         end else if (clk_en) begin
-            instr_out <= instr_in;
-            pc_out    <= pc_in;
+            valid_out <= valid_in;
+            instr_out <= valid_in ? instr_in : {INSTR_WIDTH{1'b0}};
+            pc_out    <= valid_in ? pc_in : {ADDR_WIDTH{1'b0}};
         end
     end
 endmodule

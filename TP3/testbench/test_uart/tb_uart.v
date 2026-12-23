@@ -134,7 +134,7 @@ module tb_uart;
             if (r_data === val_to_send) begin
                 $display(">>> COINCIDENCIA CORRECTA: Transmitido 0x%h == Recibido 0x%h <<<", val_to_send, r_data);
             end else begin
-                $display(">>> ERROR DE TRANSMISION: Transmitido 0x%h != Recibido 0x%h <<<", val_to_send, r_data);
+                $fatal(1, "ERROR DE TRANSMISION: transmitido 0x%h, recibido 0x%h", val_to_send, r_data);
             end
 
             // Consumir el byte de la interfaz RX leyendo con rd
@@ -145,6 +145,11 @@ module tb_uart;
             #10;
         end
     endtask
+
+    initial begin
+        #100000000;
+        $fatal(1, "Watchdog: timeout en test UART");
+    end
 
     // ------------------------------------------------------------------------
     // SECUENCIA DE SIMULACIÓN

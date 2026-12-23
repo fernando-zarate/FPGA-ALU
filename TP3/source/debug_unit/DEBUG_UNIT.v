@@ -28,7 +28,7 @@ module DEBUG_UNIT #(
 
     // --- Control de Ejecución sobre el PIPELINE ---
     output reg                    o_pipeline_reset, // Reset de la CPU
-    output reg                    o_pipeline_clk_en,// Habilitador de reloj CPU
+    output wire                   o_pipeline_clk_en,// Habilitador de reloj CPU
 
     // --- Interfaz de Carga de Memoria IMEM ---
     output reg                    o_imem_we,        // Habilita escritura en IMEM
@@ -57,7 +57,12 @@ module DEBUG_UNIT #(
 
     // --- Interfaz de Consulta de Registros ---
     output reg  [4:0]            o_debug_reg_addr, // Índice de registro (0-31)
-    input  wire [DATA_WIDTH-1:0]  i_debug_reg_data  // Valor del registro
+    input  wire [DATA_WIDTH-1:0]  i_debug_reg_data, // Valor del registro
+    input  wire                   i_pipeline_halted,
+    input  wire                   i_pipeline_draining,
+    input  wire [615:0]           i_telemetry,
+    output wire [9:0]             o_debug_mem_addr,
+    input  wire [7:0]             i_debug_mem_data
 );
 
     // Opcodes de Comandos UART (1 Byte)
@@ -68,6 +73,8 @@ module DEBUG_UNIT #(
     localparam [7:0] CMD_RUN        = 8'h04; // Ejecuta en modo continuo
     localparam [7:0] CMD_DUMP_STATE = 8'h05; // Transmite el estado completo a la PC
     localparam [7:0] CMD_INIT_REG   = 8'h06; // Índice + valor64 big-endian
+    localparam [7:0] CMD_STATUS     = 8'h07;
+    localparam [7:0] CMD_TELEMETRY  = 8'h08;
     localparam [7:0] NACK_REG_INDEX = 8'hE1;
     localparam [7:0] NACK_INIT_LOCK = 8'hE2;
 
@@ -102,9 +109,20 @@ module DEBUG_UNIT #(
     reg                   initial_window;
 
     // Contadores de DUMP
-    reg [8:0] dump_idx;
+    reg [10:0] dump_idx;
+    reg [7:0] query;
+    reg [7:0] sampled_status;
     reg [7:0] byte_to_send;
+    reg [615:0] telemetry_snapshot;
     reg       run_mode;
+
+    // CMD_HALT is a resumable pause. Program HALT inhibits execution as soon
+    // as the pipeline empties; STEP and RUN still follow their normal ACK paths.
+    assign o_pipeline_clk_en = !i_pipeline_halted && (run_mode || state == STATE_STEP_PULSE);
+    wire [7:0] status = {5'b0, i_pipeline_halted, i_pipeline_draining, o_pipeline_clk_en};
+    wire [10:0] last_idx = query == CMD_STATUS ? 11'd3 :
+                           query == CMD_TELEMETRY ? 11'd1104 : 11'd336;
+    assign o_debug_mem_addr = dump_idx - 11'd80;
 
     // INTF_RX consume o_rx_rd en el flanco siguiente: no releer el byte anterior.
     // En ese flanco puede guardar un byte nuevo, disponible tras esta espera.
@@ -117,7 +135,27 @@ module DEBUG_UNIT #(
     // Multiplexor de armado de la trama DUMP enviada por UART
     always @(*) begin
         byte_to_send = 8'h00;
-        if (dump_idx == 9'd0) begin
+        // Queries have no leading ACK. 07 samples RUN at command acceptance;
+        // 08 pauses first, then reads the resulting stable state until FF.
+        if (query == CMD_STATUS || query == CMD_TELEMETRY) begin
+            if (dump_idx == 0)
+                byte_to_send = query == CMD_STATUS ? 8'hD7 : 8'hD8;
+            else if (dump_idx == 1)
+                byte_to_send = 8'h01; // version
+            else if (dump_idx == 2)
+                byte_to_send = query == CMD_STATUS ? sampled_status : status;
+            else if (dump_idx == last_idx)
+                byte_to_send = 8'hFF;
+            else if (dump_idx < 80)
+                // Registered snapshot: the telemetry bus is a long combinational
+                // chain (forwarded operands + branch target adder) that would
+                // otherwise sit on the critical path to o_tx_data. Captured on
+                // the 08 command, which auto-pauses the CPU (state is stable).
+                byte_to_send = telemetry_snapshot[(79 - dump_idx[6:0])*8 +: 8];
+            else
+                byte_to_send = i_debug_mem_data;
+        end
+        else if (dump_idx == 9'd0) begin
             byte_to_send = 8'hDD; // Header de inicio de DUMP
         end
         // Envío del PC IF (8 bytes)
@@ -189,7 +227,6 @@ module DEBUG_UNIT #(
             o_tx_wr           <= 1'b0;
             o_tx_data         <= 8'h00;
             o_pipeline_reset  <= 1'b1;
-            o_pipeline_clk_en <= 1'b0;
             o_imem_we         <= 1'b0;
             o_imem_addr       <= {ADDR_WIDTH{1'b0}};
             o_imem_data       <= {INSTR_WIDTH{1'b0}};
@@ -204,7 +241,10 @@ module DEBUG_UNIT #(
             wmem_addr_reg     <= 8'h00;
             wmem_data_reg     <= {INSTR_WIDTH{1'b0}};
             ack_code          <= 8'h00;
-            dump_idx          <= 9'd0;
+            dump_idx          <= 11'd0;
+            query             <= CMD_DUMP_STATE;
+            sampled_status    <= 8'b0;
+            telemetry_snapshot <= {616{1'b0}};
             run_mode          <= 1'b0;
         end else begin
             o_rx_rd          <= 1'b0;
@@ -213,8 +253,8 @@ module DEBUG_UNIT #(
             o_debug_reg_we   <= 1'b0;
             o_pipeline_reset <= 1'b0;
 
-            if (run_mode)
-                o_pipeline_clk_en <= 1'b1;
+            if (i_pipeline_halted)
+                run_mode <= 1'b0;
 
             case (state)
                 STATE_IDLE: begin
@@ -223,39 +263,37 @@ module DEBUG_UNIT #(
                         case (i_rx_data)
                             CMD_HALT: begin
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b0;
                                 ack_code          <= CMD_HALT;
                                 state             <= STATE_SEND_ACK;
                             end
                             CMD_RESET: begin
                                 initial_window    <= 1'b1;
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b0;
                                 o_pipeline_reset  <= 1'b1;
                                 ack_code          <= CMD_RESET;
                                 state             <= STATE_RESET_PULSE;
                             end
                             CMD_WRITE_IMEM: begin
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b0;
                                 state             <= STATE_WMEM_ADDR;
                             end
                             CMD_STEP: begin
                                 initial_window    <= 1'b0;
                                 run_mode          <= 1'b0;
-                                o_pipeline_clk_en <= 1'b1;
                                 ack_code          <= CMD_STEP;
                                 state             <= STATE_STEP_PULSE;
                             end
                             CMD_RUN: begin
                                 initial_window    <= 1'b0;
-                                run_mode          <= 1'b1;
-                                o_pipeline_clk_en <= 1'b1;
+                                run_mode          <= !i_pipeline_halted;
                                 ack_code          <= CMD_RUN;
                                 state             <= STATE_SEND_ACK;
                             end
-                            CMD_DUMP_STATE: begin
-                                dump_idx         <= 9'd0;
+                            CMD_DUMP_STATE, CMD_STATUS, CMD_TELEMETRY: begin
+                                if (i_rx_data == CMD_TELEMETRY) run_mode <= 1'b0;
+                                sampled_status   <= status;
+                                query            <= i_rx_data;
+                                dump_idx         <= 11'd0;
                                 o_debug_reg_addr <= 5'b0;
                                 state            <= STATE_DUMP_SETUP;
                             end
@@ -358,14 +396,17 @@ module DEBUG_UNIT #(
                     state            <= STATE_SEND_ACK;
                 end
 
-                STATE_STEP_PULSE: begin
-                    o_pipeline_clk_en <= 1'b0;
-                    state             <= STATE_SEND_ACK;
-                end
+                STATE_STEP_PULSE: state <= STATE_SEND_ACK;
 
                 STATE_DUMP_SETUP: begin
-                    if (dump_idx >= 9'd80 && dump_idx <= 9'd335) begin
+                    if (query == CMD_DUMP_STATE && dump_idx >= 9'd80 && dump_idx <= 9'd335) begin
                         o_debug_reg_addr <= reg_num;
+                    end else if (query == CMD_TELEMETRY && dump_idx == 0) begin
+                        // 08 cleared run_mode on the previous edge, so the CPU is
+                        // now frozen and the combinational telemetry bus is stable.
+                        // Capture it once to break the pipeline -> telemetry ->
+                        // byte-mux -> o_tx_data critical path.
+                        telemetry_snapshot <= i_telemetry;
                     end
                     state <= STATE_DUMP_SEND;
                 end
@@ -379,7 +420,7 @@ module DEBUG_UNIT #(
                 end
 
                 STATE_DUMP_NEXT: begin
-                    if (dump_idx == 9'd336) begin
+                    if (dump_idx == last_idx) begin
                         state <= STATE_IDLE;
                     end else begin
                         dump_idx <= dump_idx + 1'b1;
