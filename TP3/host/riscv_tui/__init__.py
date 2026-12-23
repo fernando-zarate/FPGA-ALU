@@ -1,1 +1,1 @@
-"""Host tools for the TP3 ADD-only RISC-V pipeline."""
+"""Host tools for the TP3 RV64 five-stage RISC-V pipeline."""

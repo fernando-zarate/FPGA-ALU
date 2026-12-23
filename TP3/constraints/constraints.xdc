@@ -1,6 +1,6 @@
 set_property PACKAGE_PIN W5 [get_ports i_clock]
 set_property IOSTANDARD LVCMOS33 [get_ports i_clock]
-create_clock -period 10.000 -name sys_clk [get_ports i_clock]
+create_clock -period 10.000 -name board_clk_100m [get_ports i_clock]
 
 set_property PACKAGE_PIN T18 [get_ports i_reset]
 set_property IOSTANDARD LVCMOS33 [get_ports i_reset]

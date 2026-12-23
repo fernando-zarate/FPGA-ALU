@@ -6,7 +6,7 @@
 // ============================================================================
 
 module TOP #(
-    parameter CLK_FREQ     = 100_000_000, // Reloj de 100 MHz de la placa Basys3
+    parameter CLK_FREQ     = 80_000_000,  // Frecuencia generada por Clock Wizard
     parameter BAUD_RATE    = 9_600,       // Velocidad en baudios
     parameter OVERSAMPLING = 16,          // Muestreo de la UART
     parameter NB_DATA      = 8,           // Trama de 8 bits
@@ -19,6 +19,19 @@ module TOP #(
     input  wire i_uart_rx, // Mapeado al pin B18 (Recepción UART)
     output wire o_uart_tx  // Mapeado al pin A18 (Transmisión UART)
 );
+
+    // La placa entrega 100 MHz por i_clock. El Clock Wizard genera el reloj
+    // interno de 80 MHz usado por UART, DEBUG_UNIT y PIPELINE.
+    wire system_clock;
+    wire clock_locked;
+    wire system_reset = i_reset | ~clock_locked;
+
+    clk_wiz_0 u_clock_wizard (
+        .clk_in1(i_clock),
+        .reset(i_reset),
+        .clk_out1(system_clock),
+        .locked(clock_locked)
+    );
 
     // --- Interconexiones de Reloj e Interfaces UART ---
     wire rate;
@@ -39,8 +52,14 @@ module TOP #(
     wire               uart_tx_done;
 
     // --- Interconexiones entre DEBUG_UNIT y PIPELINE ---
-    wire                  pipeline_reset;
+    wire                  debug_pipeline_reset;
+    wire                  pipeline_reset = system_reset | debug_pipeline_reset;
     wire                  pipeline_clk_en;
+    wire                  pipeline_halted;
+    wire                  pipeline_draining;
+    wire [615:0]          telemetry;
+    wire [9:0]            debug_mem_addr;
+    wire [7:0]            debug_mem_data;
 
     wire                  imem_we;
     wire [ADDR_WIDTH-1:0] imem_addr;
@@ -67,19 +86,19 @@ module TOP #(
     BAUD_RATE_GENERATOR #(
         .CLK_FREQ(CLK_FREQ), .BAUD_RATE(BAUD_RATE), .OVERSAMPLING(OVERSAMPLING)
     ) u_baud_generator (
-        .clk(i_clock), .reset(i_reset), .rate(rate)
+        .clk(system_clock), .reset(system_reset), .rate(rate)
     );
 
     // ------------------------------------------------------------------------
     // 2. RECEPTOR UART Y SU INTERFAZ
     // ------------------------------------------------------------------------
     UART_RX #(.NB_DATA(NB_DATA)) u_uart_rx (
-        .i_clock(i_clock), .i_reset(i_reset), .i_rx(i_uart_rx), .i_rate(rate),
+        .i_clock(system_clock), .i_reset(system_reset), .i_rx(i_uart_rx), .i_rate(rate),
         .o_data(uart_rx_data), .o_done(uart_rx_done)
     );
 
     INTF_RX #(.NB_DATA(NB_DATA)) u_rx_intf (
-        .i_clock(i_clock), .i_reset(i_reset),
+        .i_clock(system_clock), .i_reset(system_reset),
         .i_rx_data(uart_rx_data), .i_rx_done(uart_rx_done),
         .i_rd(rx_rd), .o_r_data(rx_data), .o_rx_empty(rx_empty)
     );
@@ -91,13 +110,16 @@ module TOP #(
         .NB_DATA(NB_DATA), .ADDR_WIDTH(ADDR_WIDTH),
         .DATA_WIDTH(DATA_WIDTH), .INSTR_WIDTH(INSTR_WIDTH)
     ) u_debug_unit (
-        .i_clock(i_clock), .i_reset(i_reset),
+        .i_clock(system_clock), .i_reset(system_reset),
         // Entrada desde UART RX
         .i_rx_data(rx_data), .i_rx_empty(rx_empty), .o_rx_rd(rx_rd),
         // Salida hacia UART TX
         .i_tx_full(tx_full), .o_tx_data(debug_tx_data), .o_tx_wr(debug_tx_wr),
         // Control hacia PIPELINE
-        .o_pipeline_reset(pipeline_reset), .o_pipeline_clk_en(pipeline_clk_en),
+        .o_pipeline_reset(debug_pipeline_reset), .o_pipeline_clk_en(pipeline_clk_en),
+        .i_pipeline_halted(pipeline_halted),
+        .i_pipeline_draining(pipeline_draining), .i_telemetry(telemetry),
+        .o_debug_mem_addr(debug_mem_addr), .i_debug_mem_data(debug_mem_data),
         // Carga de programa a IMEM
         .o_imem_we(imem_we), .o_imem_addr(imem_addr), .o_imem_data(imem_data),
         .o_debug_reg_we(debug_reg_we), .o_debug_write_addr(debug_write_addr),
@@ -117,7 +139,9 @@ module TOP #(
     PIPELINE #(
         .DATA_WIDTH(DATA_WIDTH), .INSTR_WIDTH(INSTR_WIDTH), .ADDR_WIDTH(ADDR_WIDTH)
     ) u_pipeline (
-        .clk(i_clock), .reset(pipeline_reset), .clk_en(pipeline_clk_en),
+        .clk(system_clock), .reset(pipeline_reset), .clk_en(pipeline_clk_en), .o_halted(pipeline_halted),
+        .o_draining(pipeline_draining), .o_telemetry(telemetry),
+        .debug_mem_addr(debug_mem_addr), .debug_mem_data(debug_mem_data),
         .imem_we(imem_we), .imem_addr(imem_addr), .imem_data(imem_data),
         .debug_reg_addr(debug_reg_addr), .debug_reg_data(debug_reg_data),
         .debug_reg_we(debug_reg_we), .debug_write_addr(debug_write_addr),
@@ -132,14 +156,14 @@ module TOP #(
     // 5. TRANSMISOR UART Y SU INTERFAZ
     // ------------------------------------------------------------------------
     INTF_TX #(.NB_DATA(NB_DATA)) u_tx_intf (
-        .i_clock(i_clock), .i_reset(i_reset),
+        .i_clock(system_clock), .i_reset(system_reset),
         .i_w_data(debug_tx_data), .i_wr(debug_tx_wr),
         .i_tx_done(uart_tx_done), .o_tx_data(uart_tx_data),
         .o_tx_start(uart_tx_start), .o_tx_full(tx_full)
     );
 
     UART_TX #(.NB_DATA(NB_DATA)) u_uart_tx (
-        .i_clock(i_clock), .i_reset(i_reset),
+        .i_clock(system_clock), .i_reset(system_reset),
         .i_data(uart_tx_data), .i_start(uart_tx_start), .i_rate(rate),
         .o_tx(o_uart_tx), .o_done(uart_tx_done)
     );
