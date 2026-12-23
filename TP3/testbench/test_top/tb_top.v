@@ -2,18 +2,18 @@
 
 // ============================================================================
 // TESTBENCH INTEGRAL: tb_top.v
-// Verificación completa de la comunicación UART con la DEBUG_UNIT y PIPELINE.
+// Verifica RESET/ACK a través del Clock Wizard y la UART física simulada.
 // ============================================================================
 
 module tb_top;
 
-    // Parámetros de comunicación (9600 Baudios a 100 MHz)
-    localparam CLK_FREQ     = 100_000_000; // 100 MHz
+    // El pin de entrada permanece a 100 MHz; Clock Wizard entrega 80 MHz.
+    localparam INPUT_CLK_FREQ = 100_000_000;
+    localparam CLK_FREQ     = 80_000_000;
     localparam BAUD_RATE    = 9_600;       // 9600 Baudios
     localparam OVERSAMPLING = 16;
-    localparam CLK_PERIOD   = 10;          // Periodo de reloj = 10 ns
+    localparam CLK_PERIOD   = 1_000_000_000 / INPUT_CLK_FREQ;
 
-    localparam BAUD_COUNT   = CLK_FREQ / (BAUD_RATE * OVERSAMPLING); //BAUD_COUNT = 651
     localparam BIT_NS       = 1_000_000_000 / BAUD_RATE; // ~104166 ns
 
     // Señales físicas para el TOP
@@ -23,7 +23,6 @@ module tb_top;
     wire uart_tx;
 
     reg [7:0] response_byte;
-
     // Instancia del sistema completo TOP
     TOP #(
         .CLK_FREQ(CLK_FREQ),
@@ -101,7 +100,7 @@ module tb_top;
 
         $display("=================================================");
         $display("=== INICIO SIMULACION INTEGRAL DEL SISTEMA TOP ===");
-        $display("=== Velocidad: 9600 Baudios | Reloj: 100 MHz   ===");
+        $display("=== Velocidad: 9600 Baudios | Reloj interno: 80 MHz ===");
         $display("=================================================");
 
         // PASO 1: Enviar Comando CMD_RESET (0x01) por la línea serie
