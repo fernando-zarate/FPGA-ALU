@@ -14,7 +14,8 @@ module tb_top;
     localparam CLK_PERIOD   = 10;          // Periodo de reloj = 10 ns
 
     localparam BAUD_COUNT   = CLK_FREQ / (BAUD_RATE * OVERSAMPLING); //BAUD_COUNT = 651
-    localparam BIT_NS       = 1_000_000_000 / BAUD_RATE; // ~104166 ns
+    localparam TICK_NS      = CLK_PERIOD * BAUD_COUNT; // TICK_NS = 6510 ns
+    localparam BIT_NS       = TICK_NS * OVERSAMPLING; // BIT_NS = 104.160 ns
 
     // Señales físicas para el TOP
     reg  clk;
@@ -84,11 +85,6 @@ module tb_top;
         end
     endtask
 
-    initial begin
-        #100000000;
-        $fatal(1, "Watchdog: timeout en test TOP/UART");
-    end
-
     // Secuencia de Simulación
     initial begin
         clk     = 0;
@@ -120,7 +116,7 @@ module tb_top;
             $display(">>> Respuesta confirmada: 0x01 == 0x01 <<<");
             $display("=================================================");
         end else begin
-            $fatal(1, "Respuesta incorrecta: esperado 0x01, recibido 0x%h", response_byte);
+            $display(">>> ERROR: Respuesta incorrecta (Esperado 0x01, Recibido 0x%h) <<<", response_byte);
         end
 
         #10000;

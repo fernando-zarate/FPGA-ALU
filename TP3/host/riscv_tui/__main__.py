@@ -5,7 +5,7 @@ from .backend import Board, Demo
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="TP3 RV64 pipeline lab console")
+    parser = argparse.ArgumentParser(description="TP3 ADD-only pipeline lab console")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--demo", action="store_true", help="synthetic model; no board required")
     target.add_argument("--port", help="FPGA serial device, e.g. /dev/ttyUSB0")
